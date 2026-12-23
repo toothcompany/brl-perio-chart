@@ -22,14 +22,12 @@
     draft = null,
     next = null,
     undo = null,
-    dirty = false,
-    idle = 0;
+    dirty = false;
   let rangeRow = null;
   let awaitRestart = false,
     rewriting = null,
     tracks = {};
   let rapid = true,
-    live = false,
     sequence = 0,
     history = [],
     voiceKey = 0,
@@ -129,13 +127,11 @@
     $('content').classList.toggle('has-draft', !!draft);
   }
   function interrupt() {
-    live = false;
     queue = [];
     playing = null;
     streamIndex = 0;
     ++serial;
     send('stop');
-    window.speechSynthesis?.cancel();
     badge(armed ? '대기 중' : '마이크 꺼짐');
   }
   function stop() {
@@ -145,60 +141,44 @@
     interrupt();
     update();
   }
-  function listenLater(wait = rapid ? 210 : 300) {
-    const id = serial;
-    if (!armed) {
-      badge('마이크 꺼짐');
-      return;
-    }
+  function startListening() {
+    // Start inside the tap gesture. The adapter owns all future reconnects.
     badge('듣기 준비 중');
-    const startListening = () => {
-      if (armed && id === serial) {
-        live = rapid && $('duplex').checked;
-        streamIndex = 0;
-        send('listen', { rapid, live }, ++serial);
-      }
-    };
-    // Keep the first recognition request inside the Safari tap gesture.
-    if (!wait) startListening();
-    else setTimeout(startListening, wait);
+    streamIndex = 0;
+    send('listen', { rapid, duplex: rapid && $('duplex').checked }, ++serial);
   }
   function pump() {
     if (playing) return;
     if (!queue.length) {
-      if (live && armed) badge('듣는 중 · 이어폰', true);
-      else listenLater();
+      if (armed) send('resume');
+      else badge('마이크 꺼짐');
       return;
     }
-    const item = queue.shift(),
-      id = live ? --voiceKey : ++serial;
+    const item = queue.shift();
+    const id = --voiceKey;
     playing = { ...item, id };
-    badge(live ? '듣는 중 · 답변 중' : '답변 중', live);
-    send('speak', { text: item.text, quick: item.quick, live }, id);
+    if (!armed) badge('답변 중');
+    send('speak', { text: item.text, quick: item.quick }, id);
   }
   function cancelPlayback() {
     queue = [];
     if (playing) send('quiet');
     playing = null;
-    window.speechSynthesis?.cancel();
+    if (!armed) badge('마이크 꺼짐');
   }
   function reply(text, speech = text, remember = true, quick = false) {
-    // In headset mode an independent speech queue keeps the microphone alive.
-    // Speaker mode always closes the microphone before rendering any numbers.
-    if (!live) interrupt();
-    else if (!quick) cancelPlayback();
+    // A prompt for an incomplete reading is obsolete once it is complete.
+    // Cancelling speech must never cancel listening or rewind the stream.
+    if (!quick || playing?.prompt || !armed) cancelPlayback();
     $('reply').textContent = text;
     $('reply').classList.toggle('compact', text.length > 52);
     $('reply').scrollTop = $('reply').scrollHeight;
     if (remember) answer = { text, speech, quick };
     update();
     const parts = (Array.isArray(speech) ? speech : [speech]).filter(Boolean);
-    if (muted || !parts.length) {
-      if (!live) listenLater(80);
-      else if (!playing) badge('듣는 중 · 이어폰', true);
-      return;
+    if (!muted) {
+      for (const piece of parts) queue.push({ text: piece, quick, prompt: !!draft });
     }
-    for (const piece of parts) queue.push({ text: piece, quick });
     pump();
   }
   function sayAgain() {
@@ -227,7 +207,6 @@
       const first = trail('PD')[0];
       if (first) next = PerioSequence.address(first);
     }
-    idle = 0;
     $('cmd').value = '';
     $('heard').textContent = rapid
       ? next
@@ -914,7 +893,6 @@
     );
   }
   function submit(raw) {
-    idle = 0;
     note();
     $('heard').textContent = '들은 말　' + raw;
     $('heard').scrollLeft = $('heard').scrollWidth;
@@ -1056,7 +1034,7 @@
     }
     if (kind === 'background') {
       const active = armed;
-      if (live) $('duplex').checked = false;
+      if (active) $('duplex').checked = false;
       stop();
       if (active) note('다른 창으로 이동해 마이크를 껐습니다.');
       return;
@@ -1091,7 +1069,7 @@
       return;
     }
     if (id !== serial) return;
-    if (kind === 'segment' && live && armed) {
+    if (kind === 'segment' && armed) {
       if (!Number.isInteger(value?.index) || value.index <= streamIndex) return;
       if (value.index !== streamIndex + 1) {
         stop();
@@ -1102,7 +1080,7 @@
       if (value.text?.trim()) submit(value.text.trim());
       return;
     }
-    if (kind === 'ready') badge(live ? '듣는 중 · 이어폰' : '듣는 중', true);
+    if (kind === 'mic' && armed) badge(value.text, value.active);
     if (kind === 'partial') {
       let prefix = '듣는 중';
       if (rapid && !draft && next) {
@@ -1118,13 +1096,6 @@
     if (kind === 'error') {
       stop();
       note(value);
-    }
-    if (kind === 'final' && armed && !live) {
-      if (value.trim()) submit(value.trim());
-      else if (++idle >= 7) {
-        stop();
-        note('말씀이 없어 음성 입력을 중지했습니다.');
-      } else listenLater(60);
     }
   };
   function save(excel) {
@@ -1251,24 +1222,15 @@
     interrupt();
     note();
     armed = true;
-    idle = 0;
     update();
-    if (draft && !rapid) sayAgain();
-    else listenLater(0);
+    startListening();
+    if (armed && draft && !rapid) sayAgain();
   };
   $('mute').onclick = () => {
     muted = !muted;
-    if (live) {
-      cancelPlayback();
-      badge('듣는 중 · 이어폰', true);
-      update();
-      if (!muted) sayAgain();
-      return;
-    }
-    interrupt();
+    cancelPlayback();
     update();
     if (!muted) sayAgain();
-    else listenLater();
   };
   for (const button of document.querySelectorAll('[data-track]'))
     button.onclick = () => submit(button.dataset.track + ' 모드');

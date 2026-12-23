@@ -8,6 +8,11 @@
   const notice = (text) => emit('notice', 0, text);
   const Speech = window.SpeechRecognition || window.webkitSpeechRecognition;
   const synthesizer = window.speechSynthesis;
+  // Older Android Chrome can expose partial hypotheses as final slots
+  // during dictation. Avoid requesting those previews on that path.
+  const android = navigator.userAgentData?.platform === 'Android' || /Android/i.test(navigator.userAgent);
+  const chromeVersion = Number(/Chrome\/(\d+)/.exec(navigator.userAgent)?.[1]);
+  const usePreviews = !(android && chromeVersion > 0 && chromeVersion <= 153);
   const capable = !!(Speech && window.isSecureContext);
   const privacy = $('voicePanel');
   const options = { langs: ['ko-KR'], processLocally: true };
@@ -35,10 +40,8 @@
     'service-not-allowed':
       '기기의 음성 인식 서비스를 사용할 수 없습니다. Siri 또는 Google 음성 입력과 한국어 설정을 확인하세요.',
     'audio-capture': '마이크를 열 수 없습니다. 다른 앱의 통화나 녹음을 끝내고 다시 시작하세요.',
-    network: '음성 인식 서비스에 연결되지 않았습니다. 네트워크를 확인하거나 명령 입력란을 사용하세요.',
     'language-not-supported':
       '이 브라우저에서 한국어 인식을 지원하지 않습니다. 한국어 음성 팩이나 키보드 받아쓰기를 사용하세요.',
-    aborted: '기기에서 듣기를 중단했습니다. 음성 시작을 다시 누르세요.',
   };
   const generic = '인식이 중단됐습니다. 마지막 값을 대조한 뒤 음성 시작을 다시 누르세요.';
   async function checkLocal() {
@@ -100,33 +103,56 @@
     }
     return true;
   }
+  // A single user tap owns one session, even if the platform closes its
+  // recognizer between results. A fresh recognizer has a fresh result list.
+  const micStatus = (session, text, active = false) => {
+    if (run === session) emit('mic', session.id, { text, active });
+  };
+  function listening(session) {
+    if (!session.ready || session.hold) return;
+    micStatus(
+      session,
+      session.duplex ? '듣는 중 · 이어폰' : session.rapid ? '듣는 중 · 연속' : '듣는 중',
+      true,
+    );
+  }
+  function detach(session, abort = true) {
+    clearTimeout(session.watch);
+    clearTimeout(session.drain);
+    const engine = session.engine;
+    session.engine = null;
+    session.ready = false;
+    if (!engine) return;
+    engine.onend = engine.onresult = engine.onerror = engine.onstart = null;
+    engine.onspeechstart = engine.onaudioend = engine.onnomatch = null;
+    if (abort) {
+      try {
+        engine.abort();
+      } catch {}
+    }
+  }
   function closeRecognizer() {
     const session = run;
     run = null;
     if (!session) return;
     clearTimeout(session.timer);
-    clearTimeout(session.limit);
-    clearTimeout(session.flush);
-    clearTimeout(session.watch);
-    const recognition = session.engine;
-    if (recognition) {
-      recognition.onend = recognition.onresult = recognition.onerror = recognition.onstart = null;
-      try {
-        recognition.abort();
-      } catch {}
-    }
+    clearTimeout(session.readTimer);
+    detach(session);
+    session.lock?.release().catch(() => {});
   }
   function failed(session, message) {
     if (run !== session) return;
     closeRecognizer();
     emit('error', session.id, message);
   }
-  function armIdle(session) {
-    clearTimeout(session.limit);
-    session.limit = setTimeout(
-      () => failed(session, '일정 시간 입력이 없어 듣기를 멈췄습니다. 음성 시작을 누르면 다시 듣습니다.'),
-      75000,
-    );
+  async function keepAwake(session) {
+    // Screen locks are optional and only kept for this foreground session.
+    if (!navigator.wakeLock) return;
+    try {
+      const lock = await navigator.wakeLock.request('screen');
+      if (run === session && !document.hidden) session.lock = lock;
+      else await lock.release();
+    } catch {}
   }
   function startRecognition(request) {
     closeRecognizer();
@@ -134,26 +160,42 @@
       emit('error', request.id, noSupport);
       return;
     }
-    const session = { ...request, engine: null, index: 0, empty: 0, local: $('deviceOnly').checked };
+    const session = {
+      ...request,
+      engine: null,
+      index: 0,
+      retries: 0,
+      captureErrors: 0,
+      local: $('deviceOnly').checked,
+      ready: false,
+      hold: false,
+      draining: false,
+      nextRead: null,
+    };
     run = session;
-    armIdle(session);
     recognize(session);
   }
+  function reconnect(session, reason = '', delay = 0) {
+    if (run !== session || session.hold) return;
+    clearTimeout(session.timer);
+    if (document.hidden) return emit('background');
+    const base = reason === 'network' ? 600 : reason === 'audio-capture' ? 450 : 110;
+    const wait = delay || Math.min(5000, base * 2 ** Math.min(session.retries, 6));
+    const state =
+      reason === 'network' ? '네트워크 재연결 중' : session.retries > 3 ? '자동 재시도 중' : '듣기 준비 중';
+    micStatus(session, state);
+    session.timer = setTimeout(() => recognize(session), wait);
+  }
   function recognize(session) {
-    if (run !== session) return;
-    if (document.hidden) {
-      failed(session, generic);
-      return;
-    }
+    if (run !== session || session.engine || session.hold) return;
+    if (document.hidden) return emit('background');
     let engine;
     try {
       engine = new Speech();
       session.engine = engine;
       engine.lang = 'ko-KR';
-      // Both mobile browsers may stop after one utterance. Recreate a short
-      // engine per utterance, keeping the same listening-session id.
-      engine.continuous = false;
-      engine.interimResults = true;
+      engine.continuous = true;
+      engine.interimResults = usePreviews;
       engine.maxAlternatives = 1;
       if (session.local) {
         if (!('processLocally' in engine)) throw Error();
@@ -165,106 +207,175 @@
       return;
     }
     const active = () => run === session && session.engine === engine;
-    const finals = new Map();
-    let ended = false,
-      started = 0;
-    const settle = () => {
-      if (!active() || ended) return;
-      ended = true;
-      clearTimeout(session.flush);
-      clearTimeout(session.watch);
-      engine.onend = engine.onerror = engine.onresult = engine.onstart = null;
-      try {
-        engine.abort();
-      } catch {}
-      session.engine = null;
-      const text = [...finals.entries()]
-        .sort((a, b) => a[0] - b[0])
-        .map(([, v]) => v)
-        .join(' ')
-        .trim();
-      if (!text) {
-        if (!started || performance.now() - started < 1000) session.empty++;
-        else session.empty = 0;
-        if (session.empty >= 2) {
-          failed(
-            session,
-            '브라우저에서 자동으로 다시 듣기를 시작할 수 없습니다. 음성 시작을 눌러 이어서 입력하세요.',
-          );
-          return;
-        }
-        session.timer = setTimeout(() => recognize(session), 450);
+    let nextFinal = 0,
+      started = 0,
+      received = false;
+    const finish = (reason = '') => {
+      if (!active()) return;
+      const draining = session.draining;
+      session.draining = false;
+      detach(session, !!reason);
+      if (draining && session.nextRead) {
+        holdAndRead(session);
         return;
       }
-      session.empty = 0;
-      if (session.live) {
-        armIdle(session);
-        emit('segment', session.id, { index: ++session.index, text });
-        if (run === session) session.timer = setTimeout(() => recognize(session), 100);
-      } else {
-        closeRecognizer();
-        emit('final', session.id, text);
-      }
+      const healthy =
+        received || (started && performance.now() - started >= 1500 && (!reason || reason === 'no-speech'));
+      session.retries = healthy ? 0 : session.retries + 1;
+      reconnect(session, reason);
     };
     engine.onstart = () => {
       if (!active()) return;
       started = performance.now();
       clearTimeout(session.watch);
-      emit('ready', session.id);
+      session.ready = true;
+      session.everStarted = true;
+      if (!session.lockRequested) {
+        session.lockRequested = true;
+        void keepAwake(session);
+      }
+      listening(session);
+    };
+    engine.onspeechstart = () => {
+      if (active()) postpone(session, 3500);
     };
     engine.onresult = (event) => {
-      if (!active() || ended) return;
+      if (!active()) return;
+      const list = event.results;
+      const begin = nextFinal;
+      // Final slots are immutable. Repeated events for one slot are
+      // harmless, while "333" in two different slots means two teeth.
+      while (active() && nextFinal < list.length && list[nextFinal].isFinal) {
+        const text = list[nextFinal++][0]?.transcript?.trim();
+        if (!text) continue;
+        received = true;
+        session.captureErrors = 0;
+        session.retries = 0;
+        postpone(session);
+        emit('segment', session.id, { index: ++session.index, text });
+      }
+      if (!active()) return;
       const words = [];
-      for (let i = 0; i < event.results.length; i++) {
-        const hypothesis = event.results[i],
-          piece = hypothesis[0]?.transcript?.trim() || '';
-        if (hypothesis.isFinal && piece) finals.set(i, piece);
-        if (piece) words.push(piece);
+      for (let i = nextFinal; i < list.length; ++i) {
+        const text = list[i][0]?.transcript?.trim();
+        if (text) words.push(text);
       }
-      if (words.length) emit('partial', session.id, words.join(' '));
-      if (finals.size) {
-        clearTimeout(session.flush);
-        // Handle browsers that send a final result without an end event.
-        session.flush = setTimeout(settle, 370);
-      }
+      if (words.length) {
+        postpone(session, 3500);
+        emit('partial', session.id, words.join(' '));
+      } else if (nextFinal !== begin) postpone(session);
     };
     engine.onerror = (event) => {
-      if (!active() || ended) return;
-      if (event.error === 'no-speech') {
-        settle();
+      if (!active()) return;
+      const reason = event.error;
+      // A service still releasing the audio device after TTS may report
+      // a capture error. Never re-request a denied permission.
+      const busyMic = reason === 'audio-capture' && session.everStarted && ++session.captureErrors <= 3;
+      if (
+        busyMic ||
+        ['no-speech', 'no-match', 'aborted', 'network', 'busy', 'service-busy'].includes(reason)
+      ) {
+        finish(reason);
         return;
       }
-      const message = problem[event.error] || generic;
+      const message = problem[reason] || generic;
       failed(session, session.local ? '기기 내 인식 중지 · ' + message : message);
     };
-    engine.onend = () => {
-      if (!active() || ended) return;
-      clearTimeout(session.flush);
-      session.flush = setTimeout(settle, finals.size ? 0 : 90);
+    engine.onend = () => finish();
+    // Some Android services end audio capture before dispatching the last
+    // result, or omit the terminal end event. Give the last result time.
+    engine.onaudioend = engine.onnomatch = () => {
+      if (!active() || session.draining) return;
+      clearTimeout(session.watch);
+      session.watch = setTimeout(() => finish('audio-ended'), 1800);
     };
     session.watch = setTimeout(
-      () => failed(session, '마이크가 시작되지 않았습니다. 음성 설정과 브라우저 권한을 확인하세요.'),
-      20000,
+      () => {
+        if (!active()) return;
+        if (session.everStarted) finish('timeout');
+        else failed(session, '마이크가 시작되지 않았습니다. 음성 설정과 브라우저 권한을 확인하세요.');
+      },
+      session.everStarted ? 5500 : 20000,
     );
     try {
       engine.start();
     } catch (e) {
-      failed(session, e.name === 'NotAllowedError' ? problem['not-allowed'] : generic);
+      if (e.name === 'InvalidStateError' || e.name === 'AbortError') finish('busy');
+      else failed(session, e.name === 'NotAllowedError' ? problem['not-allowed'] : generic);
     }
   }
+  // Speaker readback waits for a break. Interim speech extends the wait
+  // without committing it. Headphones and muted dictation never pause ASR.
+  function postpone(session, delay = session.rapid ? 1150 : 350) {
+    if (!session.nextRead || session.duplex || session.hold) return;
+    clearTimeout(session.readTimer);
+    // A late final while draining belongs to the user: process it, then
+    // rearm instead of starting playback over the new utterance.
+    session.draining = false;
+    session.readTimer = setTimeout(() => {
+      if (run !== session || !session.nextRead || session.hold) return;
+      const engine = session.engine;
+      if (!engine?.stop || !session.ready) return holdAndRead(session);
+      session.draining = true;
+      micStatus(session, '답변 준비 중');
+      clearTimeout(session.drain);
+      session.drain = setTimeout(() => {
+        if (run !== session || session.engine !== engine) return;
+        if (session.draining && session.nextRead) holdAndRead(session);
+        else {
+          detach(session);
+          reconnect(session);
+        }
+      }, 1000);
+      try {
+        engine.stop();
+      } catch {
+        holdAndRead(session);
+      }
+    }, delay);
+  }
+  function holdAndRead(session) {
+    if (run !== session || !session.nextRead) return;
+    clearTimeout(session.timer);
+    clearTimeout(session.readTimer);
+    session.draining = false;
+    session.hold = true;
+    detach(session);
+    const item = session.nextRead;
+    session.nextRead = null;
+    micStatus(session, '답변 중 · 자동 재개');
+    play(item);
+  }
+  function resume() {
+    if (!run || !run.hold || spoken || run.nextRead) return;
+    run.hold = false;
+    reconnect(run, '', 160);
+  }
   function quiet() {
+    if (run) {
+      clearTimeout(run.readTimer);
+      run.nextRead = null;
+      run.draining = false;
+    }
     const prior = spoken;
     spoken = null;
     if (!prior) return;
     clearTimeout(prior.timer);
-    prior.utterance.onend = prior.utterance.onerror = null;
+    clearInterval(prior.poll);
+    prior.utterance.onstart = prior.utterance.onend = prior.utterance.onerror = null;
     try {
       synthesizer.cancel();
     } catch {}
   }
   function speak(item) {
-    if (!item.live) closeRecognizer();
-    quiet();
+    if (run && !run.duplex && !run.hold) {
+      run.nextRead = item;
+      postpone(run);
+      return;
+    }
+    play(item);
+  }
+  function play(item) {
     if (!synthesizer || !window.SpeechSynthesisUtterance) {
       emit('readoutFailed', item.id, speechFailure);
       return;
@@ -281,9 +392,21 @@
       const finish = (ok) => {
         if (spoken !== record) return;
         clearTimeout(record.timer);
+        clearInterval(record.poll);
         if (!ok) quiet();
         else spoken = null;
         emit(ok ? 'spoken' : 'readoutFailed', record.id, ok ? '' : speechFailure);
+      };
+      // If the TTS service forgets the end event, resume after two idle
+      // checks. The timeout also handles an utterance that never starts.
+      utterance.onstart = () => {
+        if (spoken !== record || record.poll) return;
+        let idle = 0;
+        record.poll = setInterval(() => {
+          if (synthesizer.speaking === false && synthesizer.pending === false) {
+            if (++idle >= 2) finish(true);
+          } else idle = 0;
+        }, 250);
       };
       utterance.onend = () => finish(true);
       utterance.onerror = () => finish(false);
@@ -351,8 +474,12 @@
       case 'speak':
         speak(item);
         break;
+      case 'resume':
+        resume();
+        break;
       case 'quiet':
         quiet();
+        resume();
         break;
       case 'open':
         $('openFile').click();
@@ -387,6 +514,6 @@
     }
   });
   navigator.mediaDevices?.addEventListener?.('devicechange', () => {
-    if (run?.live || spoken?.id < 0) emit('routeChanged');
+    if (run?.duplex) emit('routeChanged');
   });
 })();
