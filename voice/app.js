@@ -24,7 +24,8 @@
     next = null,
     undo = null,
     dirty = false;
-  let rangeRow = null;
+  let rangeRow = null,
+    justPositioned = false;
   let awaitRestart = false,
     rewriting = null,
     tracks = {};
@@ -99,9 +100,11 @@
     $('next').textContent = draft
       ? draft.cells
         ? '확인 대기'
-        : draft.pending
-          ? '숫자 대기'
-          : '위치 대기'
+        : draft.fragment || draft.waiting?.fill.needsTooth
+          ? '치아 번호 대기'
+          : draft.pending
+            ? '숫자 대기'
+            : '위치 대기'
       : next
         ? '다음　' + next.tooth + '번 ' + side[next.surface] + ' ' + next.measure
         : rapid
@@ -137,6 +140,7 @@
     badge(armed ? '대기 중' : '마이크 꺼짐');
   }
   function stop() {
+    justPositioned = false;
     rewriting = null;
     awaitRestart = false;
     armed = false;
@@ -483,6 +487,7 @@
       return;
     }
     if (plan.type === 'position') {
+      justPositioned = true;
       rewriting = null;
       rangeRow = plan.target || entry;
       next = plan.target;
@@ -609,7 +614,8 @@
           value +
           omitted,
       );
-      audio.push(place(true) + ', 모두 ' + korean(value) + '.');
+      const item = tooth === end && plan.located === 3 ? ' ' + label[measure] + ' ' + side[surface] : '';
+      audio.push(place(true) + item + ', 모두 ' + korean(value) + '.');
       if (plan.skipped.length) audio.push('잠긴 치아 ' + korean(plan.skipped.length) + ' 개 제외.');
     }
     return { display: visual.join('　/　'), spoken: audio.join(' ') };
@@ -619,16 +625,31 @@
     if (field) reveal(field);
   }
   function runInstruction(data, confirmed = false) {
-    if (data.fill?.value === null) {
+    if (data.fill?.needsTooth || data.fill?.value === null) {
       draft = { waiting: data, entry: data.fill, pending: true };
       clearMarks();
       const a = data.fill;
+      if (a.needsTooth) {
+        const value = a.value === null ? '' : ' 모두 ' + a.value;
+        reply(
+          (a.replace ? '수정 · ' : '') +
+            a.measure +
+            ' ' +
+            side[a.surface] +
+            value +
+            ' · 몇 번 치아인가요? 두 자리 번호만 말씀해 주세요.',
+          label[a.measure] +
+            ' ' +
+            side[a.surface] +
+            (a.value === null ? '' : ' 모두 ' + korean(a.value)) +
+            ', 몇 번인가요?',
+        );
+        return;
+      }
       reply(
         (data.mark ? data.mark.tooth + '번 상태 변경 보류 · ' : '') +
           a.tooth +
-          '번부터 ' +
-          a.end +
-          '번까지 ' +
+          (a.tooth === a.end ? '번 ' : '번부터 ' + a.end + '번까지 ') +
           side[a.surface] +
           ' ' +
           a.measure +
@@ -676,8 +697,10 @@
       for (const group of plan.groups) history.push({ ...group, batch });
       trimHistory();
     } else undo = { instruction: plan.groups, next };
-    rewriting = null;
-    if (data.fill) rangeRow = data.fill;
+    if (!plan.isolated) {
+      rewriting = null;
+      if (data.fill) rangeRow = data.fill;
+    }
     next = plan.target;
     discard();
     for (const g of plan.groups) for (const c of g.cells) $(c.id).classList.add('committed');
@@ -973,24 +996,50 @@
   }
   function submit(raw) {
     note();
+    const positioned = justPositioned;
+    justPositioned = false;
+    const piece =
+      !awaitRestart && (!draft || draft.fragment) ? PerioCommands.toothFragment(raw, draft?.fragment) : null;
+    raw = piece?.joined || raw;
     $('heard').textContent = '들은 말　' + raw;
     $('heard').scrollLeft = $('heard').scrollWidth;
+    if (piece?.hold) {
+      draft = {
+        fragment: raw,
+        entry: { surface: next?.surface || rangeRow?.surface, measure: next?.measure || rangeRow?.measure },
+      };
+      clearMarks();
+      reply('치아 번호가 불분명합니다. 두 자리 번호를 말씀해 주세요.', '몇 번인가요?');
+      return;
+    }
     const context = draft
-      ? { ...draft.entry, awaitSites: !draft.cells }
+      ? { ...draft.entry, awaitSites: !draft.cells && !draft.fragment }
       : next || (rangeRow ? { surface: rangeRow.surface, measure: rangeRow.measure } : {});
-    const requestContext = { ...context, awaitRestart };
+    const requestContext = { ...context, awaitRestart, justPositioned: positioned };
     const data = rapid
       ? PerioCommands.rapid(raw, requestContext)
       : PerioCommands.separateCommand(raw, requestContext) || PerioCommands.parse(raw, context);
     if (routeAction(data)) return;
+    if (draft?.fragment && !['cancel', 'stop', 'repeat', 'check'].includes(data.type)) {
+      if (!data.tooth && !data.fill && !data.mark && data.type !== 'batch') {
+        reply('두 자리 치아 번호를 말씀하거나 취소하세요.', '몇 번인가요?', false);
+        return;
+      }
+      discard();
+    }
     if (draft?.waiting && !['cancel', 'stop', 'repeat'].includes(data.type)) {
       const previous = draft.waiting;
       if (
         data.type === 'instruction' &&
         data.fill &&
         data.fill.value !== null &&
-        data.fill.tooth === previous.fill.tooth &&
-        data.fill.end === previous.fill.end
+        !data.fill.needsTooth &&
+        (previous.fill.needsTooth
+          ? !data.mark &&
+            data.fill.tooth === data.fill.end &&
+            data.fill.measure === previous.fill.measure &&
+            data.fill.surface === previous.fill.surface
+          : data.fill.tooth === previous.fill.tooth && data.fill.end === previous.fill.end)
       ) {
         discard();
         runInstruction(data);
@@ -998,7 +1047,7 @@
       }
       const filled = PerioCommands.finishInstruction(previous, raw);
       if (filled.type === 'error') {
-        reply('범위에 넣을 숫자 하나를 말씀하거나 취소하세요.', undefined, false);
+        reply(filled.message, undefined, false);
         return;
       }
       discard();
@@ -1022,7 +1071,7 @@
       case 'cancel': {
         cancelPlayback();
         const exists = !!draft;
-        if (exists && rapid && !draft.waiting)
+        if (exists && rapid && !draft.waiting && !draft.fragment)
           next = { tooth: draft.entry.tooth, surface: draft.entry.surface, measure: draft.entry.measure };
         discard();
         reply(exists ? '대기 중인 입력을 취소했습니다.' : '취소할 입력이 없습니다.');

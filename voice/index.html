@@ -134,6 +134,9 @@
  <p>“음성 중지”라고 말하거나 음성 중지를 누르면 듣기가 끝납니다. 이 탭을 벗어나거나 차트를 직접 편집할 때도 마이크를 끕니다. ‘듣기 준비 중’이나 ‘재연결 중’이면 ‘듣는 중’이 뜬 뒤 이어서 부르세요.</p>
  <h3>따로 기록할 때</h3>
  <p>“15 근심 협측 일 비오피로”, “15 근심 협측 이 지알로”처럼 말하세요. 다른 항목을 입력하던 위치가 유지됩니다. “비오피 모드”, “지알 모드”, “피디 모드”라고 말하거나 항목 버튼을 누르면 각각 진행하던 위치에서 이어집니다.</p>
+ <h3>한 치아의 세 칸을 같은 값으로</h3>
+ <p>“15번 지알 협측 전부 다 일”은 15번 협측의 GR 세 칸에만 1을 넣습니다. “지알 협측 전부 다 일”은 화면에 표시된 다음 치아에 적용합니다. PD를 입력하던 위치는 유지됩니다.</p>
+ <p>“한번 지알 협측 전부 다 일”처럼 치아 번호가 불분명하면 기록을 보류하고 번호만 묻습니다. “15번”이나 “아니, 15번이야”라고 답하세요. “취소”하면 보류한 내용만 지웁니다.</p>
  <h3>결측과 범위</h3>
  <p>“15번은 치아 없어”로 두 면 모두 결측 처리하고 건너뜁니다. “15번 결측 해제”로 기존 값을 복원합니다. “15번 출혈 없어”는 출혈 세 칸만 0으로 기록합니다.</p>
  <p>“14번부터 11번까지 전부 다 일”은 현재 항목과 면에서 치아당 세 칸씩 채웁니다. 빈 차트에서는 협측 PD입니다. “출혈 14번부터 11번까지 전부 다 일”처럼 항목을 지정할 수 있습니다.</p>
@@ -143,9 +146,9 @@
  <h3>직접 입력과 저장</h3>
  <p>치아 번호를 누르면 18칸을 크게 편집할 수 있습니다. 휴대기기 자판의 받아쓰기나 글자로도 명령을 입력하고 실행할 수 있습니다. 파일 저장은 미완성 차트도 JSON으로 내려받습니다. 다른 기기의 열기에서 이 파일을 선택하면 이어집니다. 저장 파일은 암호화되지 않습니다.</p>
  <p>엑셀에는 연구 ID와 모든 대상 PD 값이 필요합니다. GR·BOP 빈칸은 0, 결측과 임플란트는 각각 88과 99로 표시됩니다. 수동 편집·파일 열기·입력 방식 전환은 음성 취소 내역을 지웁니다.</p>
- <p class="about">Perio Voice 0.6 · 연구용 시험판　<a href="https://github.com/toothcompany/brl-perio-chart/tree/main/voice" target="_blank" rel="noopener noreferrer">오픈소스</a>　<a href="AUDIO.txt" target="_blank" rel="noopener noreferrer">숫자 음원 출처</a></p>
+ <p class="about">Perio Voice 0.7 · 연구용 시험판　<a href="https://github.com/toothcompany/brl-perio-chart/tree/main/voice" target="_blank" rel="noopener noreferrer">오픈소스</a>　<a href="AUDIO.txt" target="_blank" rel="noopener noreferrer">숫자 음원 출처</a></p>
 </dialog>
 <input hidden type="file" id="openFile" accept=".json,application/json">
-<script src="grid.js"></script><script src="commands.js"></script><script src="sequence.js"></script>
-<script src="workbook.js"></script><script src="digit-voice.js?v=06"></script><script src="browser.js?v=06"></script><script src="app.js?v=06"></script><script src="touch.js"></script>
+<script src="grid.js"></script><script src="commands.js?v=07"></script><script src="sequence.js?v=07"></script>
+<script src="workbook.js"></script><script src="digit-voice.js?v=06"></script><script src="browser.js?v=06"></script><script src="app.js?v=07"></script><script src="touch.js"></script>
 </body></html>

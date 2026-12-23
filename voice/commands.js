@@ -236,11 +236,22 @@
       return fail('범위의 측정값을 확인해 주세요. 88과 99는 치아 상태 코드입니다.');
     return { ...fill, value };
   }
+  // A one-tooth fill can be split over two recognition results. Do not
+  // normalize the inner surface or choose a quadrant until the FDI is known.
+  function locateFill(fill, jaw, provided) {
+    const { tooth, end } = fill;
+    if (jaw && (jaw === '상악') !== tooth < 30) return fail('치아 번호와 악을 확인해 주세요.');
+    if (!toothOK(tooth) || !toothOK(end) || tooth < 30 !== end < 30) return badSpan();
+    if (tooth < 30 && fill.surface === 'L') return { ...fill, surface: 'P' };
+    if (tooth >= 30 && fill.surface === 'P')
+      return fail(provided ? '하악은 설측 또는 협측입니다.' : '하악의 설측 또는 협측을 지정해 주세요.');
+    return fill;
+  }
   function interval(text, ctx) {
     let s = text;
     const replace = /^(?:수정|정정)/.test(s);
     if (replace) s = s.replace(/^(?:수정|정정)/, '');
-    if (!/(?:까지|전부|모두|전체|번다(?!시|음)|번[~∼～–—-])/.test(s)) return null;
+    if (!/(?:까지|전부|모두|전체|(?:번|측|GR|BOP|PD|출혈)다(?!시|음)|번[~∼～–—-])/.test(s)) return null;
     if (s.length > 160) return badSpan();
     // Common speech variants describe the measurement before or after the teeth.
     // Keep the two endpoints separate, including optional sites.
@@ -273,18 +284,30 @@
       }
       return rest;
     }
-    function endpoint(source) {
+    function endpoint(source, single = false) {
       let a = labels(source);
       let place;
+      if (single) {
+        // A numberless command applies only to the displayed next tooth.
+        // "한번" / "1번" could be a damaged address. Never guess a tooth.
+        const current = /^(?:(?:지금|현재|이번|이)치아|지금이|현재이)(?:은|는|의)?/.exec(a);
+        const unclear = !current && /^(?:한|하나|[1-7일이삼사오육칠])번(?:은|는|의)?/.exec(a);
+        if (unclear || current) a = labels(a.slice((unclear || current)[0].length));
+        if (!a && !jaw && (unclear || current || measure || surface)) {
+          return { tooth: !unclear && toothOK(ctx?.tooth) ? ctx.tooth : null };
+        }
+        if (unclear || current) return null;
+      }
+      // Without 번, 구 in 구개측 starts the surface and is not a ninth digit.
       const token =
-        /^(?:치아)?(?:[0-9영공일이삼사오육칠팔구십]{1,5}|(?:열|스물|서른|마흔)(?:하나|한|둘|두|셋|세|넷|네|다섯|여섯|일곱))(?:번(?:치아)?)?/.exec(
+        /^(?:치아)?(?:(?:[0-9영공일이삼사오육칠팔십]|구(?!개)){1,5}|(?:열|스물|서른|마흔)(?:하나|한|둘|두|셋|세|넷|네|다섯|여섯|일곱))(?:번(?:치아)?)?/.exec(
           a,
         );
       if (!token) return null;
       const match = toothWord.exec(token[0]);
       const tooth = match ? toothNumber(match[1]) : NaN;
       if (!toothOK(tooth)) return null;
-      a = labels(a.slice(token[0].length).replace(/^(?:은|는)/, ''));
+      a = labels(a.slice(token[0].length).replace(/^(?:은|는|의)/, ''));
       const p = first(places, a);
       if (p) {
         place = p[0];
@@ -296,8 +319,7 @@
     const range = /^(.+?)(?:부터|에서|[~∼～–—]|번-)(.+?)까지(.*)$/.exec(s);
     const short = /^(.+?번)[~∼～–—-](.+?번)(.*)$/.exec(s);
     const until = /^(.+?)까지(.*)$/.exec(s);
-    const single =
-      /^(.+?번(?:은|는)?(?:협측|구개측|설측|피디|출혈|지알|PD|GR|BOP)*)(전부.*|모두.*|전체.*|다.+)$/.exec(s);
+    const single = /^(.+?)(전부.*|모두.*|전체.*)$/.exec(s) || /^(.+?(?:번|측|GR|BOP|PD|출혈))(다.+)$/.exec(s);
     if (range || short) {
       const [, left, right, rest] = range || short;
       a = endpoint(left);
@@ -308,11 +330,12 @@
       b = endpoint(until[1]);
       tail = until[2];
     } else if (single) {
-      a = endpoint(single[1]);
+      a = endpoint(single[1], true);
+      if (!a || a.place) return fail('치아 번호와 면을 확인해 주세요. 예를 들어 17번 지알 협측 전부 다 일.');
       b = a;
       tail = single[2];
     } else return badSpan();
-    if (!a || !b || a.tooth < 30 !== b.tooth < 30) return badSpan();
+    if (!a || !b) return badSpan();
     tail = labels(tail.replace(/^(?:는|를|에)/, ''));
     let each;
     const pick = first(places, tail);
@@ -326,21 +349,18 @@
       '',
     );
     tail = labels(tail);
-    if (jaw && (jaw === '상악') !== a.tooth < 30) return badSpan();
     if (conflict) return fail('같은 면과 측정 항목에서만 한 번에 입력할 수 있습니다.');
     const provided = !!surface;
     surface = surface || ctx?.surface || 'B';
     measure = measure || ctx?.measure || 'PD';
-    if (a.tooth < 30 && surface === 'L') surface = 'P';
-    if (a.tooth >= 30 && surface === 'P') {
-      if (provided) return fail('하악은 설측 또는 협측입니다.');
-      return fail('하악의 설측 또는 협측을 지정해 주세요.');
-    }
     if (!['B', 'P', 'L'].includes(surface) || !['PD', 'GR', 'BOP'].includes(measure)) return badSpan();
-    return valueFor(
+    const fill = valueFor(
       { tooth: a.tooth, end: b.tooth, fromSite: a.place, toSite: b.place, each, surface, measure, replace },
       tail,
     );
+    if (fill.type === 'error') return fill;
+    if (fill.tooth === null) return { ...fill, needsTooth: true, jaw, provided };
+    return locateFill(fill, jaw, provided);
   }
 
   // Spelling variations from Korean dictation. Only relocate a measurement
@@ -362,6 +382,22 @@
     const body = match[1].replace(/[\s,]+$/, '');
     if (!body || /(?:없|결측|빠졌)/.test(body)) return raw;
     return match[2] + ' ' + body + match[3];
+  }
+  // Some mobile recognizers finalize "한번" separately. Retain only this
+  // narrow address fragment, never a reading or a replacement permission.
+  function toothFragment(raw, prior = '') {
+    const clean = (word) =>
+      clinicalTerms(word)
+        .replace(/\s/g, '')
+        .replace(/[,，.。!]+$/, '');
+    const text = clean(raw);
+    const suffix = /^(?:협측|구개측|설측|PD|GR|BOP|출혈){0,2}(?:(?:전부|모두|전체|다(?!시|음)).*)?$/;
+    const joined = prior && text && suffix.test(text) ? prior + ' ' + raw : raw;
+    const hold =
+      /^(?:한|하나|[1-7일이삼사오육칠])번(?:은|는|의)?(?:협측|구개측|설측|PD|GR|BOP|출혈){0,2}$/.test(
+        clean(joined),
+      );
+    return { joined, hold };
   }
   function separateCommand(raw, ctx) {
     if (typeof raw !== 'string' || !raw.trim() || raw.length > 360) return null;
@@ -471,13 +507,31 @@
   function instruction(raw, ctx = {}) {
     if (typeof raw !== 'string' || raw.length > 320) return null;
     const t = raw.normalize('NFKC').toUpperCase().trim();
-    if (!/(?:없|빠졌|결\s*측|까\s*지|전\s*부|모\s*두|전\s*체|번\s*다(?!시|음)|번\s*[~∼～–—-])/.test(t))
+    if (
+      !/(?:없|빠졌|결\s*측|까\s*지|전\s*부|모\s*두|전\s*체|(?:번|측|GR|BOP|PD|출혈)\s*다(?!시|음)|번\s*[~∼～–—-])/.test(
+        t,
+      )
+    )
       return null;
     if (/[?？]/.test(t)) return fail('입력하려면 치아 번호와 명령을 말씀해 주세요.');
+    if (/(?:전\s*부|모\s*두|전\s*체|다)\s*(?:다\s*)?(?:마이너스|음수|−|-)?\s*\d+\s+\d/.test(t))
+      return fail('세 칸에 넣을 숫자 하나만 말씀해 주세요.');
     let s = t
       .replace(/[\s]+/g, '')
       .replace(/[.!。]+$/, '')
       .replace(/^(?:그리고|그다음에|그다음|다음에|이어서|자|다시)[,.]?/, '');
+    // A bare "전부 다 일" is unambiguous immediately after a spoken
+    // position. The default cursor on a new chart is not such a position.
+    if (ctx.justPositioned && toothOK(ctx.tooth) && /^(?:전부|모두|전체)/.test(s)) s = ctx.tooth + '번' + s;
+    // The recognizer may also deliver the false start and its correction
+    // together. Only repair an unresolved tooth, never replace a valid one.
+    const repair =
+      /^(.+?)[,。.]*(?:아[,。.]*)?(?:아니야|아니|정정)[,。.]*(.+번(?:이요|입니다|이에요|이야|요)?)$/.exec(s);
+    if (repair) {
+      const pending = interval(repair[1], ctx);
+      if (pending?.needsTooth && pending.value !== null)
+        return finishInstruction({ type: 'instruction', fill: pending }, repair[2]);
+    }
     // Repeated start anchor, e.g. "22번은, 22번부터 …". Different
     // numbers do not collapse.
     s = s.replace(/^(\d{2}번)(?:은|는)?[,。]?(?=\1(?:부터|에서))/, '');
@@ -510,7 +564,10 @@
         }
       }
     }
-    s = s.replace(/(부터|에서|까지|전부다|전부|모두|치아|측|PD|BOP|GR|출혈)(?:,|[.。](?![0-9]))/g, '$1');
+    s = s.replace(
+      /(부터|에서|까지|전부다|전부|모두|치아|번(?:은|는|의)?|측|PD|BOP|GR|출혈)(?:,|[.。](?![0-9]))/g,
+      '$1',
+    );
     const fill = interval(s, ctx);
     if (!fill) return null;
     if (fill.type === 'error') return fill;
@@ -522,6 +579,27 @@
       .trim()
       .replace(/[.!。]+$/, '')
       .replace(/\s/g, '');
+    if (action.fill.needsTooth) {
+      // If the last word of an unfinished phrase arrives by itself, keep
+      // that value too. A two-digit answer is reserved for the address.
+      if (
+        action.fill.value === null &&
+        /^(?:다)?(?:마이너스|음수|−|-)?(?:\d|[영공일이삼사오육칠팔구]|하나|둘|셋|넷)$/.test(s)
+      ) {
+        const fill = valueFor(action.fill, s);
+        if (fill.type !== 'error') return { ...action, fill };
+      }
+      const number = s
+        .replace(/^(?:아니야|아니|아|어|음)[,，.。]?/, '')
+        .replace(/^(?:잘못말했어|잘못불렀어|정정할게|정정|다시)[,，.。]?/, '')
+        .replace(/(번)(?:이요|입니다|이에요|이야|요|으로(?:해줘|해주세요)?)$/, '$1');
+      const token = toothWord.exec(number);
+      const tooth = token ? toothNumber(token[1]) : NaN;
+      if (!toothOK(tooth)) return fail('두 자리 치아 번호만 말씀하거나 취소하세요.');
+      const { needsTooth, jaw, provided, ...rest } = action.fill;
+      const fill = locateFill({ ...rest, tooth, end: tooth }, jaw, provided);
+      return fill.type === 'error' ? fill : { ...action, fill };
+    }
     const fill = valueFor(action.fill, s);
     if (fill.type === 'error' || fill.value === null) return fail('입력할 숫자 하나를 말하거나 취소하세요.');
     return { ...action, fill };
@@ -738,5 +816,11 @@
     }
     return { type: 'batch', entries };
   }
-  globalThis.PerioCommands = Object.freeze({ parse, rapid, finishInstruction, separateCommand });
+  globalThis.PerioCommands = Object.freeze({
+    parse,
+    rapid,
+    finishInstruction,
+    separateCommand,
+    toothFragment,
+  });
 })();

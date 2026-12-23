@@ -60,6 +60,16 @@
   // nonexistent FDI teeth at the midline or reverse the palatal sequence.
   function instruction(command, route, resume) {
     const { mark, fill } = command;
+    // A focused BOP or GR fill during another track is an aside, just
+    // like a named single-site entry. Its undo must restore that same track.
+    const isolated = !!(
+      fill &&
+      !mark &&
+      fill.tooth === fill.end &&
+      fill.measure !== 'PD' &&
+      resume &&
+      fill.measure !== resume.measure
+    );
     const state = Grid.snapshot(),
       groups = [],
       skipped = [];
@@ -86,6 +96,7 @@
       } else already = true;
     }
     if (fill) {
+      if (fill.needsTooth) return fail('치아 번호를 먼저 말씀해 주세요.');
       if (!Number.isInteger(fill.value)) return fail('범위에 넣을 숫자 하나를 말씀해 주세요.');
       const fields = route(fill.measure, true);
       const left = fields.findIndex((f) => same(address(f), fill));
@@ -125,16 +136,23 @@
             loc.tooth + '번에 다른 값이 있어 이번 명령은 적용하지 않았습니다. 바꾸려면 수정부터 말씀하세요.',
           );
         for (const c of cells) state.values[c.id] = c.value;
-        groups.push({ loc, cells, resume: fill.replace ? target : loc });
+        groups.push({ loc, cells, resume: fill.replace || isolated ? target : loc });
         located += cells.length;
       }
+      if (!located && fill.tooth === fill.end && skipped.length)
+        return fail(
+          fill.tooth +
+            '번은 ' +
+            (state.locks[fill.tooth] === 88 ? '결측' : '임플란트') +
+            '입니다. 기록하지 않았습니다.',
+        );
       if (!located) return fail('선택한 범위에 입력 가능한 치아가 없어 이번 명령을 적용하지 않았습니다.');
-      if (!fill.replace) {
+      if (!fill.replace && !isolated) {
         const following = fields.slice(Math.max(left, right) + 3).find((f) => !blocked(f));
         target = following ? address(following) : null;
       }
     }
-    return { type: 'instruction', state, groups, skipped, located, already, held, target };
+    return { type: 'instruction', state, groups, skipped, located, already, held, target, isolated };
   }
 
   function revert(groups) {
