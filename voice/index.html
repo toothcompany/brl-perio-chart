@@ -14,7 +14,7 @@
 <link rel="apple-touch-icon" href="voice-touch.png">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="grid.css">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=06">
 </head>
 <body>
 <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
@@ -105,15 +105,17 @@
 </main>
 <dialog id="voicePanel" aria-labelledby="voiceHeading">
  <h2 id="voiceHeading">한국어 음성 입력</h2>
- <p>한 번 시작하고 세 숫자씩 계속 부르세요. 잠시 쉬면 모아서 읽고 자동으로 다시 듣습니다. 마칠 때는 “음성 중지”라고 하세요.</p>
+ <p>한 번 시작하고 세 숫자씩 계속 부르세요. “이이삼, 삼이삼”이라고 하면 “이 이 삼, 삼 이 삼”으로 읽고 다시 듣습니다. 마칠 때는 “음성 중지”라고 하세요.</p>
  <p id="speechSupport"></p>
  <p id="speechPrivacy">브라우저가 Apple 또는 Google 등의 음성 서비스를 이용하면 마이크 음성이 기기 밖으로 전송될 수 있습니다. 환자 이름이나 ID를 말하지 마세요.</p>
- <p>이 차트는 녹음을 보관하거나 측정값을 서버로 보내지 않습니다. 기기 내 처리가 필요하면 해당 기능이 지원되는 경우에만 사용하세요.</p>
+ <p>차트는 녹음을 저장하지 않습니다. 기기 밖으로 음성을 보낼 수 없는 경우에는 기기 내 인식이 지원될 때만 사용하세요.</p>
  <div class="opts">
   <label id="localOption" hidden><input type="checkbox" id="deviceOnly">기기 내 한국어 인식만 사용</label>
   <button id="installKo" hidden>기기 내 한국어 설치</button>
   <label id="liveOption"><input type="checkbox" id="duplex">이어폰 동시 듣기</label>
   <small>스피커 사용 시에는 꺼 두세요. 답변 소리가 다시 입력될 수 있습니다.</small>
+  <label><input type="checkbox" id="systemNumbers">기기 기본 음성으로 숫자 읽기</label>
+  <small>숫자 소리가 안 들릴 때만 켜 보세요.</small>
  </div>
  <div class="buttons"><button id="noVoice">닫기</button><button id="useVoice" class="primary">음성 시작</button></div>
 </dialog>
@@ -126,9 +128,9 @@
 </dialog>
 <dialog id="manual" aria-labelledby="manualTitle">
  <div class="dialogTop"><h2 id="manualTitle">음성으로 차트 입력하기</h2><button id="closeHelp">닫기</button></div>
- <p>아이패드는 Safari, 갤럭시탭은 Chrome에서 여세요. 음성 시작을 누르고 마이크와 음성 인식을 허용한 뒤 ‘듣는 중’이 뜨면 말씀하세요. 아이패드에서 인식이 시작되지 않으면 설정에서 Siri를 확인하세요.</p>
+ <p>아이폰 Chrome에서 음성 인식을 지원하지 않으면 Safari로 같은 주소를 여세요. 아이패드는 Safari, 갤럭시탭은 Chrome에서 여세요. 음성 시작을 누르고 마이크와 음성 인식을 허용한 뒤 ‘듣는 중’이 뜨면 말씀하세요. 아이폰이나 아이패드에서 인식이 시작되지 않으면 설정에서 Siri를 확인하세요.</p>
  <h3>확인 없이 이어서 부르기</h3>
- <p>“이이삼, 삼이삼, 삼일이”를 한 번에 부르면 빈 차트의 17·16·15번 협측 PD에 기록하고 숫자를 읽어 줍니다. 한 묶음씩 쉬었다 불러도 다음 치아로 이어집니다. 잠시 쉬면 스피커로 읽고 자동으로 다시 듣습니다. 답변 중에도 말하려면 이어폰을 착용하고 음성 설정에서 동시 듣기를 켜세요. 답변을 끄면 읽는 시간 없이 계속 입력합니다.</p>
+ <p>“이이삼, 삼이삼, 삼일이”를 한 번에 부르면 빈 차트의 17·16·15번 협측 PD에 기록하고 숫자를 읽어 줍니다. 한 묶음씩 쉬었다 불러도 다음 치아로 이어집니다. 잠시 쉬면 스피커로 읽고 자동으로 다시 듣습니다. 답변 중에도 말하려면 이어폰을 착용하고 음성 설정에서 동시 듣기를 켜세요. 답변을 끄면 읽는 시간 없이 계속 입력합니다. ‘다시 듣기’를 누르면 차트를 바꾸지 않고 답변을 다시 재생합니다. 숫자 소리가 들리지 않으면 음성 설정에서 ‘기기 기본 음성으로 숫자 읽기’를 켜세요.</p>
  <p>“음성 중지”라고 말하거나 음성 중지를 누르면 듣기가 끝납니다. 이 탭을 벗어나거나 차트를 직접 편집할 때도 마이크를 끕니다. ‘듣기 준비 중’이나 ‘재연결 중’이면 ‘듣는 중’이 뜬 뒤 이어서 부르세요.</p>
  <h3>따로 기록할 때</h3>
  <p>“15 근심 협측 일 비오피로”, “15 근심 협측 이 지알로”처럼 말하세요. 다른 항목을 입력하던 위치가 유지됩니다. “비오피 모드”, “지알 모드”, “피디 모드”라고 말하거나 항목 버튼을 누르면 각각 진행하던 위치에서 이어집니다.</p>
@@ -141,9 +143,9 @@
  <h3>직접 입력과 저장</h3>
  <p>치아 번호를 누르면 18칸을 크게 편집할 수 있습니다. 휴대기기 자판의 받아쓰기나 글자로도 명령을 입력하고 실행할 수 있습니다. 파일 저장은 미완성 차트도 JSON으로 내려받습니다. 다른 기기의 열기에서 이 파일을 선택하면 이어집니다. 저장 파일은 암호화되지 않습니다.</p>
  <p>엑셀에는 연구 ID와 모든 대상 PD 값이 필요합니다. GR·BOP 빈칸은 0, 결측과 임플란트는 각각 88과 99로 표시됩니다. 수동 편집·파일 열기·입력 방식 전환은 음성 취소 내역을 지웁니다.</p>
- <p class="about">Perio Voice 0.5 · 연구용 시험판　<a href="https://github.com/toothcompany/brl-perio-chart/tree/main/voice" target="_blank" rel="noopener noreferrer">오픈소스</a></p>
+ <p class="about">Perio Voice 0.6 · 연구용 시험판　<a href="https://github.com/toothcompany/brl-perio-chart/tree/main/voice" target="_blank" rel="noopener noreferrer">오픈소스</a>　<a href="AUDIO.txt" target="_blank" rel="noopener noreferrer">숫자 음원 출처</a></p>
 </dialog>
 <input hidden type="file" id="openFile" accept=".json,application/json">
 <script src="grid.js"></script><script src="commands.js"></script><script src="sequence.js"></script>
-<script src="workbook.js"></script><script src="browser.js?v=05"></script><script src="app.js?v=05"></script><script src="touch.js"></script>
+<script src="workbook.js"></script><script src="digit-voice.js?v=06"></script><script src="browser.js?v=06"></script><script src="app.js?v=06"></script><script src="touch.js"></script>
 </body></html>

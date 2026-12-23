@@ -308,6 +308,11 @@ progress::-webkit-progress-value {
   color: #b9dbd4;
   margin-top: 5px;
 }
+#repeat.retry {
+  background: #ffe0c9;
+  color: #592e13;
+  border-color: #ffe0c9;
+}
 #state.live {
   color: #96f1cf;
   font-weight: 650;

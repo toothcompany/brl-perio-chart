@@ -1,0 +1,28 @@
+Perio Voice 한국어 숫자 음원
+
+numbers.wav는 음성 안내를 위해 편집한 숫자 모음입니다.
+파일에는 환자의 음성이나 측정 기록이 들어 있지 않습니다.
+
+1부터 10까지는 Wikimedia Commons의 한국어 숫자 녹음에서 가져왔습니다.
+원본 파일은 Ko-일-이-삼-사-오-육-칠-팔-구-십.oga 입니다.
+현행 녹음은 2006년 1월 16일 Chrislb가 올렸으며 화자의 이름은 표기되지 않았습니다.
+원본 설명에 표시된 제작자는 IGEL입니다.
+https://commons.wikimedia.org/wiki/File:Ko-일-이-삼-사-오-육-칠-팔-구-십.oga
+
+0은 이 차트용으로 OpenAI Sound에서 만든 합성 음성의 ‘영’ 부분입니다.
+
+숫자별로 분리한 뒤 저주파 잡음, 음량, 속도와 간격을 조정하고
+모노 24 kHz PCM으로 변환해 모았습니다. 편집한 음원도 원본과 같은
+Creative Commons Attribution-ShareAlike 3.0 Unported 조건으로 제공합니다.
+https://creativecommons.org/licenses/by-sa/3.0/
+
+Audio credit for numbers.wav
+The sounds for numbers 1 through 10 are adapted from
+“Ko-일-이-삼-사-오-육-칠-팔-구-십.oga” on Wikimedia Commons.
+Current recording contributed by Chrislb on 16 January 2006, speaker unnamed.
+Original file attribution lists IGEL. The sound for 0 is AI-generated using OpenAI Sound.
+The recordings have been segmented, filtered, level-adjusted, time-compressed,
+converted to 24 kHz mono PCM and assembled for local playback.
+This audio collection and its adaptations are released under CC BY-SA 3.0.
+https://creativecommons.org/licenses/by-sa/3.0/
+The source code is separately licensed under the MIT license in LICENSE.txt.

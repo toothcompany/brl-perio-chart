@@ -19,6 +19,7 @@
   let serial = 0,
     armed = false,
     muted = false,
+    missed = null,
     draft = null,
     next = null,
     undo = null,
@@ -119,6 +120,7 @@
     $('listenText').textContent = armed ? '음성 중지' : '음성 시작';
     $('listen').classList.toggle('on', armed);
     $('listen').setAttribute('aria-pressed', String(armed));
+    $('repeat').classList.toggle('retry', !!missed);
     $('mute').setAttribute('aria-pressed', String(!muted));
     $('mute').textContent = muted ? '답변 끔' : '답변 켬';
     $('visitStatus').textContent =
@@ -158,7 +160,7 @@
     const id = --voiceKey;
     playing = { ...item, id };
     if (!armed) badge('답변 중');
-    send('speak', { text: item.text, quick: item.quick }, id);
+    send('speak', { text: item.text, quick: item.quick, numbers: item.numbers, offset: item.offset }, id);
   }
   function cancelPlayback() {
     queue = [];
@@ -166,24 +168,47 @@
     playing = null;
     if (!armed) badge('마이크 꺼짐');
   }
-  function reply(text, speech = text, remember = true, quick = false) {
+  function reply(text, speech = text, remember = true, quick = false, numeric = false) {
     // A prompt for an incomplete reading is obsolete once it is complete.
     // Cancelling speech must never cancel listening or rewind the stream.
-    if (!quick || playing?.prompt || !armed) cancelPlayback();
+    if (!armed || playing?.prompt || (!quick && !playing?.numeric)) cancelPlayback();
     $('reply').textContent = text;
     $('reply').classList.toggle('compact', text.length > 52);
     $('reply').scrollTop = $('reply').scrollHeight;
-    if (remember) answer = { text, speech, quick };
+    if (remember) answer = { text, speech, quick, numeric };
     update();
     const parts = (Array.isArray(speech) ? speech : [speech]).filter(Boolean);
     if (!muted) {
-      for (const piece of parts) queue.push({ text: piece, quick, prompt: !!draft });
+      for (const piece of parts) {
+        const words = typeof piece === 'string' ? { text: piece } : piece;
+        queue.push({ ...words, quick, numeric, prompt: !!draft && !numeric });
+      }
     }
     pump();
   }
   function sayAgain() {
     cancelPlayback();
-    reply(answer.text, answer.speech, true, answer.quick);
+    reply(answer.text, answer.speech, true, answer.quick, answer.numeric);
+  }
+  function replayFromTap() {
+    // A playback permission problem must not require another dictation or
+    // a chart write. Replay the whole pending batch in the original order.
+    const retry = missed;
+    missed = null;
+    if (retry) {
+      muted = false;
+      cancelPlayback();
+      note();
+      update();
+      queue = retry;
+      pump();
+      return;
+    }
+    const quietMode = muted;
+    muted = false;
+    sayAgain();
+    muted = quietMode;
+    update();
   }
   function clearMarks() {
     document
@@ -201,6 +226,7 @@
     stop();
     discard();
     tracks = {};
+    missed = null;
     undo = next = rangeRow = null;
     history = [];
     if (rapid && !Object.keys(Grid.snapshot().values).length) {
@@ -256,7 +282,46 @@
     if (cell.right > frame.right - 9 || cell.left < frame.left + 54)
       host.scrollLeft += cell.left - frame.left - frame.width / 2;
   }
-  function echo(groups, correct = false, sample = false) {
+  function numberPart(numbers, offset = 0) {
+    const words = numbers.map((n, i) => (i === 0 ? '' : (offset + i) % 3 === 0 ? '. ' : ' ') + korean(n));
+    return { numbers, offset, text: words.join('') + '.' };
+  }
+  function numberChunks(values, start = 0) {
+    const chunks = [];
+    for (let i = start; i < values.length; ) {
+      const end = i + 15 - (i % 3);
+      chunks.push(numberPart(values.slice(i, end), i % 3));
+      i = end;
+    }
+    return chunks;
+  }
+  // Combine adjacent final results that arrived before playback began.
+  // Use the chart's validated numbers, never re-parse their display text.
+  function gatherNumbers(id) {
+    if (playing?.id !== id || !playing.numbers) return;
+    const numbers = [...playing.numbers];
+    const offset = playing.offset;
+    while (
+      queue[0]?.numbers &&
+      window.PerioDigits?.canPlay(queue[0].numbers) &&
+      queue[0].offset === (offset + numbers.length) % 3 &&
+      numbers.length + queue[0].numbers.length <= 15
+    ) {
+      numbers.push(...queue.shift().numbers);
+    }
+    const part = numberPart(numbers, offset);
+    Object.assign(playing, part);
+    if (
+      !offset &&
+      !queue.length &&
+      answer.numeric &&
+      numbers.length >= 3 &&
+      numbers.length > answer.speech.reduce((n, x) => n + x.numbers.length, 0)
+    )
+      answer.speech = [part];
+    return part;
+  }
+  function echo(groups, correct = false, sample = false, readCount = 0) {
     const written = [],
       sounds = [];
     let previous = '';
@@ -281,10 +346,18 @@
           : digits.map(korean).join(' '),
       );
     }
-    // Limit each synthesis request while preserving every group in order.
+    const display = (sample ? '예시　' : correct ? '수정　' : '') + written.join('　');
+    if (groups.every((g) => !g.sites.length)) {
+      const digits = groups.flatMap((g) => g.digits);
+      reply(display, numberChunks(digits, readCount), true, true, true);
+      // Explicit repeat should include the whole completed reading, even
+      // if the recognizer originally split it in the middle of a tooth.
+      if (readCount) answer.speech = numberChunks(digits);
+      return;
+    }
     const chunks = [];
     for (let i = 0; i < sounds.length; i += 5) chunks.push(sounds.slice(i, i + 5).join('. ') + '.');
-    reply((sample ? '예시　' : correct ? '수정　' : '') + written.join('　'), chunks, true, true);
+    reply(display, chunks, true, true);
   }
 
   // Focused BOP/GR readings do not interrupt a run in another measure.
@@ -395,7 +468,7 @@
     return false;
   }
 
-  function writeNow(command) {
+  function writeNow(command, readCount = 0) {
     const entry = command.type === 'batch' ? command.entries[0] : command;
     const isolated = !!(
       entry.sites?.length &&
@@ -453,6 +526,7 @@
         );
       } else {
         const rem = entry.values.slice(-(entry.values.length % 3));
+        draft.readCount = entry.values.length;
         reply(
           '묶음 보류　' +
             entry.values.length +
@@ -461,7 +535,10 @@
             ' 뒤에 ' +
             plan.missing +
             '개가 더 필요합니다.',
-          rem.map(korean).join(', ') + '. ' + (plan.missing === 1 ? '하나' : '두 개') + ' 더 불러 주세요.',
+          numberChunks(entry.values, readCount),
+          true,
+          true,
+          true,
         );
       }
       return;
@@ -497,7 +574,7 @@
     reveal($(plan.groups.at(-1).cells.at(-1).id));
     changed();
     if (plan.correct) cancelPlayback();
-    echo(plan.groups, plan.correct);
+    echo(plan.groups, plan.correct, false, readCount);
   }
   function commandDescription(data, plan) {
     const visual = [],
@@ -617,6 +694,7 @@
   }
 
   function undoRapid(batch) {
+    cancelPlayback();
     if (draft) {
       reply('보류한 값을 먼저 취소해 주세요.', undefined, false);
       return;
@@ -683,6 +761,7 @@
       return true;
     }
     if (!['batch', 'position', 'entry'].includes(data.type)) return false;
+    const readCount = draft?.readCount || 0;
     if (draft) {
       if (
         data.type !== 'entry' ||
@@ -697,7 +776,7 @@
       data = { ...draft.entry, values: [...draft.entry.values, ...data.values] };
       discard();
     }
-    writeNow(data);
+    writeNow(data, readCount);
     return true;
   }
 
@@ -941,6 +1020,7 @@
         note('음성 입력을 중지했습니다.');
         return;
       case 'cancel': {
+        cancelPlayback();
         const exists = !!draft;
         if (exists && rapid && !draft.waiting)
           next = { tooth: draft.entry.tooth, surface: draft.entry.surface, measure: draft.entry.measure };
@@ -1017,10 +1097,11 @@
     }
   }
   window.receive = (kind, id, value) => {
+    if (kind === 'gatherNumbers') return gatherNumbers(id);
     if (kind === 'readoutFailed' && playing?.id === id) {
+      missed = [playing, ...queue];
       playing = null;
       queue = [];
-      muted = true;
       update();
       note(value);
       pump();
@@ -1059,6 +1140,10 @@
     }
     if (kind === 'spoken' || (kind === 'error' && playing && id === playing.id)) {
       if (!playing || playing.id !== id) return;
+      if (missed) {
+        missed = null;
+        update();
+      }
       playing = null;
       if (kind === 'error') {
         stop();
@@ -1236,7 +1321,7 @@
     button.onclick = () => submit(button.dataset.track + ' 모드');
   $('restart').onclick = () => submit(awaitRestart ? '취소' : rewriting ? '재입력 종료' : '아 다시 하자');
   $('batchUndo').onclick = () => submit('묶음 취소');
-  $('repeat').onclick = sayAgain;
+  $('repeat').onclick = replayFromTap;
   $('line').onsubmit = (e) => {
     e.preventDefault();
     const v = $('cmd').value.trim();

@@ -13,6 +13,9 @@
   const android = navigator.userAgentData?.platform === 'Android' || /Android/i.test(navigator.userAgent);
   const chromeVersion = Number(/Chrome\/(\d+)/.exec(navigator.userAgent)?.[1]);
   const usePreviews = !(android && chromeVersion > 0 && chromeVersion <= 153);
+  const ios =
+    /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const capable = !!(Speech && window.isSecureContext);
   const privacy = $('voicePanel');
   const options = { langs: ['ko-KR'], processLocally: true };
@@ -31,12 +34,12 @@
   refreshVoices();
   synthesizer?.addEventListener?.('voiceschanged', refreshVoices);
   const noSupport =
-    '이 브라우저에서 한국어 음성 인식을 시작할 수 없습니다. 아이패드 Safari 또는 갤럭시탭 Chrome에서 직접 열어 보세요. 명령 입력란의 키보드 받아쓰기도 가능합니다.';
+    '이 브라우저에서 한국어 음성 인식을 시작할 수 없습니다. 아이폰·아이패드에서는 Safari로, 갤럭시탭에서는 Chrome으로 직접 열어 보세요. 명령 입력란의 키보드 받아쓰기도 가능합니다.';
   const speechFailure =
-    '한국어 음성 답변을 재생할 수 없어 글자만 표시합니다. 기기의 한국어 음성과 소리 설정을 확인한 뒤 답변 끔을 다시 누르세요.';
+    '답변 소리가 나오지 않았습니다. 기기 소리를 확인한 뒤 ‘다시 듣기’를 누르세요. 입력한 값은 유지됩니다.';
   const problem = {
     'not-allowed':
-      '마이크 또는 음성 인식 권한이 꺼져 있습니다. 이 사이트에 권한을 허용하세요. 아이패드에서는 Siri 설정도 확인하세요.',
+      '마이크 또는 음성 인식 권한이 꺼져 있습니다. 이 사이트에 권한을 허용하세요. 아이폰·아이패드에서는 Siri 설정도 확인하세요.',
     'service-not-allowed':
       '기기의 음성 인식 서비스를 사용할 수 없습니다. Siri 또는 Google 음성 입력과 한국어 설정을 확인하세요.',
     'audio-capture': '마이크를 열 수 없습니다. 다른 앱의 통화나 녹음을 끝내고 다시 시작하세요.',
@@ -84,6 +87,26 @@
       $('installKo').disabled = false;
     }
   };
+  // Unlock WebKit speech in the user's tap, before the first asynchronous
+  // recognition result. The empty utterance has no chart data or sound.
+  let primed = false;
+  function prepareOutput() {
+    if (!$('systemNumbers').checked) window.PerioDigits?.activate();
+    if (!ios || primed || !synthesizer || !window.SpeechSynthesisUtterance || spoken) return;
+    try {
+      const initial = new SpeechSynthesisUtterance('');
+      initial.lang = 'ko-KR';
+      initial.volume = 0;
+      if (synthesizer.paused) synthesizer.resume();
+      synthesizer.speak(initial);
+      synthesizer.cancel();
+      primed = true;
+    } catch {}
+  }
+  for (const id of ['useVoice', 'repeat', 'sample', 'mute']) {
+    $(id).addEventListener('click', prepareOutput, true);
+  }
+  $('line').addEventListener('submit', prepareOutput, true);
   function showSettings() {
     if (!privacy.open) privacy.showModal();
     void checkLocal();
@@ -101,6 +124,7 @@
       showSettings();
       return false;
     }
+    prepareOutput();
     return true;
   }
   // A single user tap owns one session, even if the platform closes its
@@ -119,6 +143,8 @@
   function detach(session, abort = true) {
     clearTimeout(session.watch);
     clearTimeout(session.drain);
+    clearTimeout(session.health);
+    clearTimeout(session.partialTimer);
     const engine = session.engine;
     session.engine = null;
     session.ready = false;
@@ -224,11 +250,19 @@
       session.retries = healthy ? 0 : session.retries + 1;
       reconnect(session, reason);
     };
+    // Some iOS sessions signal start after a readback but never deliver
+    // results or an end event. Reopen a silent engine without disarming.
+    const watchSilence = () => {
+      if (!ios || !active()) return;
+      clearTimeout(session.health);
+      session.health = setTimeout(() => finish('unresponsive'), 18000);
+    };
     engine.onstart = () => {
       if (!active()) return;
       started = performance.now();
       clearTimeout(session.watch);
       session.ready = true;
+      watchSilence();
       session.everStarted = true;
       if (!session.lockRequested) {
         session.lockRequested = true;
@@ -237,10 +271,15 @@
       listening(session);
     };
     engine.onspeechstart = () => {
-      if (active()) postpone(session, 3500);
+      if (!active()) return;
+      watchSilence();
+      clearTimeout(session.partialTimer);
+      postpone(session, 3500);
     };
     engine.onresult = (event) => {
       if (!active()) return;
+      watchSilence();
+      clearTimeout(session.partialTimer);
       const list = event.results;
       const begin = nextFinal;
       // Final slots are immutable. Repeated events for one slot are
@@ -263,6 +302,20 @@
       if (words.length) {
         postpone(session, 3500);
         emit('partial', session.id, words.join(' '));
+        // If iOS keeps a result provisional through a pause, ask it for a
+        // final result. Never promote the interim text to a measurement.
+        if (ios && engine.stop) {
+          session.partialTimer = setTimeout(() => {
+            if (!active() || session.draining) return;
+            clearTimeout(session.watch);
+            session.watch = setTimeout(() => finish('awaiting-final'), 2000);
+            try {
+              engine.stop();
+            } catch {
+              finish('awaiting-final');
+            }
+          }, 1800);
+        }
       } else if (nextFinal !== begin) postpone(session);
     };
     engine.onerror = (event) => {
@@ -307,7 +360,7 @@
   // Speaker readback waits for a break. Interim speech extends the wait
   // without committing it. Headphones and muted dictation never pause ASR.
   function postpone(session, delay = session.rapid ? 1150 : 350) {
-    if (!session.nextRead || session.duplex || session.hold) return;
+    if (!session.nextRead || session.hold) return;
     clearTimeout(session.readTimer);
     // A late final while draining belongs to the user: process it, then
     // rearm instead of starting playback over the new utterance.
@@ -349,7 +402,7 @@
   function resume() {
     if (!run || !run.hold || spoken || run.nextRead) return;
     run.hold = false;
-    reconnect(run, '', 160);
+    reconnect(run, '', ios ? 300 : 160);
   }
   function quiet() {
     if (run) {
@@ -360,6 +413,10 @@
     const prior = spoken;
     spoken = null;
     if (!prior) return;
+    if (prior.cancelDigits) {
+      prior.cancelDigits();
+      return;
+    }
     clearTimeout(prior.timer);
     clearInterval(prior.poll);
     prior.utterance.onstart = prior.utterance.onend = prior.utterance.onerror = null;
@@ -367,8 +424,12 @@
       synthesizer.cancel();
     } catch {}
   }
+  const useDigits = (numbers) => !$('systemNumbers').checked && window.PerioDigits?.canPlay(numbers);
   function speak(item) {
-    if (run && !run.duplex && !run.hold) {
+    // A WebKit recognizer can remain silent after platform TTS. Use a
+    // fresh recognizer after spoken prompts even with an iOS headset.
+    const pause = run && (!run.duplex || (ios && !useDigits(item.numbers)));
+    if (pause && !run.hold) {
       run.nextRead = item;
       postpone(run);
       return;
@@ -376,6 +437,27 @@
     play(item);
   }
   function play(item) {
+    if (useDigits(item.numbers)) {
+      Object.assign(item, emit('gatherNumbers', item.id));
+      if (useDigits(item.numbers)) {
+        const record = { id: item.id };
+        spoken = record;
+        record.cancelDigits = PerioDigits.play(item.numbers, item.offset, (ok) => {
+          if (spoken !== record) return;
+          spoken = null;
+          if (ok) emit('spoken', item.id);
+          else if (ios && run?.duplex && !run.hold) {
+            // Use the prepared system voice only after the mic is stopped.
+            run.nextRead = { ...item, numbers: undefined };
+            postpone(run, 100);
+          } else playSystem(item);
+        });
+        return;
+      }
+    }
+    playSystem(item);
+  }
+  function playSystem(item) {
     if (!synthesizer || !window.SpeechSynthesisUtterance) {
       emit('readoutFailed', item.id, speechFailure);
       return;
@@ -386,21 +468,28 @@
       utterance.lang = 'ko-KR';
       const voice = voiceList.find((v) => v.localService) || voiceList[0];
       if (voice) utterance.voice = voice;
-      utterance.rate = item.quick ? 1.12 : 1;
+      // Korean numerals are spelled out separately by the chart. Avoid
+      // sending a numeric token that a synthesizer might read as hundreds.
+      utterance.rate = item.quick && !ios ? 1.12 : 1;
+      utterance.volume = 1;
       const record = { utterance, id: item.id };
       spoken = record;
       const finish = (ok) => {
         if (spoken !== record) return;
         clearTimeout(record.timer);
         clearInterval(record.poll);
-        if (!ok) quiet();
-        else spoken = null;
+        if (!ok) {
+          primed = false;
+          quiet();
+        } else spoken = null;
         emit(ok ? 'spoken' : 'readoutFailed', record.id, ok ? '' : speechFailure);
       };
       // If the TTS service forgets the end event, resume after two idle
       // checks. The timeout also handles an utterance that never starts.
       utterance.onstart = () => {
         if (spoken !== record || record.poll) return;
+        clearTimeout(record.timer);
+        record.timer = setTimeout(() => finish(false), Math.min(55000, 4000 + item.text.length * 320));
         let idle = 0;
         record.poll = setInterval(() => {
           if (synthesizer.speaking === false && synthesizer.pending === false) {
@@ -410,10 +499,11 @@
       };
       utterance.onend = () => finish(true);
       utterance.onerror = () => finish(false);
-      record.timer = setTimeout(() => finish(false), Math.min(55000, 4000 + item.text.length * 320));
+      record.timer = setTimeout(() => finish(false), ios ? 2500 : 4500);
       if (synthesizer.paused) synthesizer.resume();
       synthesizer.speak(utterance);
     } catch {
+      primed = false;
       quiet();
       emit('readoutFailed', item.id, speechFailure);
     }
@@ -506,7 +596,10 @@
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) emit('background');
   });
-  window.addEventListener('pagehide', () => emit('background'));
+  window.addEventListener('pagehide', () => {
+    primed = false;
+    emit('background');
+  });
   window.addEventListener('beforeunload', (event) => {
     if (dirty) {
       event.preventDefault();
