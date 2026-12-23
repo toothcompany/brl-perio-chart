@@ -100,11 +100,13 @@
     $('next').textContent = draft
       ? draft.cells
         ? '확인 대기'
-        : draft.fragment || draft.waiting?.fill.needsTooth
-          ? '치아 번호 대기'
-          : draft.pending
-            ? '숫자 대기'
-            : '위치 대기'
+        : draft.chooseSurface
+          ? '면 대기'
+          : draft.fragment || draft.waiting?.fill.needsTooth
+            ? '치아 번호 대기'
+            : draft.pending
+              ? '숫자 대기'
+              : '위치 대기'
       : next
         ? '다음　' + next.tooth + '번 ' + side[next.surface] + ' ' + next.measure
         : rapid
@@ -539,7 +541,7 @@
             rem.join('·') +
             ' 뒤에 ' +
             plan.missing +
-            '개가 더 필요합니다.',
+            '개가 더 필요합니다. 마지막 세 칸을 다시 부르려면 “다시” 뒤에 세 값을 말하세요.',
           numberChunks(entry.values, readCount),
           true,
           true,
@@ -615,7 +617,7 @@
           omitted,
       );
       const item = tooth === end && plan.located === 3 ? ' ' + label[measure] + ' ' + side[surface] : '';
-      audio.push(place(true) + item + ', 모두 ' + korean(value) + '.');
+      audio.push(place(true) + item + ', 모두 ' + (data.fill.spokenValue || korean(value)) + '.');
       if (plan.skipped.length) audio.push('잠긴 치아 ' + korean(plan.skipped.length) + ' 개 제외.');
     }
     return { display: visual.join('　/　'), spoken: audio.join(' ') };
@@ -994,6 +996,54 @@
       korean(tooth) + ' 번 ' + side[surface] + ' ' + label[measure] + '. ' + verbal + '.',
     );
   }
+  // Resolve the location using the same arch direction and skipped teeth as
+  // the eventual write. A preview never calls Grid.set, even for known digits.
+  function askReading(entry) {
+    const { tooth, surface, measure, sites, values } = entry;
+    const fields = rapid ? trail(measure) : ordered(tooth, surface, measure);
+    const start = fields.findIndex((f) => PerioSequence.same(PerioSequence.address(f), entry));
+    if (start < 0) {
+      reply(tooth + '번은 결측 또는 임플란트이거나 위치가 맞지 않습니다.');
+      return;
+    }
+    const group = sites.length
+      ? sites.map((place) => fields.slice(start, start + 3).find((f) => f.dataset.pos.slice(1) === place))
+      : fields.slice(start, start + values.length);
+    const missing = values.indexOf(null);
+    if (group.length !== values.length || group.some((f) => !f || f.disabled) || missing < 0) {
+      reply('남은 칸과 입력 위치를 확인해 주세요. 기록하지 않았습니다.');
+      return;
+    }
+    const field = group[missing],
+      loc = PerioSequence.address(field);
+    const place = site[field.dataset.pos.slice(1)];
+    const offset = sites.length ? 0 : missing - (missing % 3);
+    const digits = values
+      .slice(offset, offset + 3)
+      .map((n) => (n === null ? '?' : n))
+      .join('·');
+    const address = loc.tooth + '번 ' + side[loc.surface] + ' ' + measure + ' ' + place;
+    const ask = measure === 'BOP' ? '0 또는 1만 말씀해 주세요.' : '이 칸의 정수 하나만 말씀해 주세요.';
+    draft = { entry, repair: true, pending: true, address, digits };
+    clearMarks();
+    group.forEach((f, i) => {
+      f.classList.add('preview');
+      if (!f.value) f.placeholder = String(values[i] ?? '?');
+    });
+    reveal(field);
+    reply(
+      address + '　' + digits + '　' + ask,
+      korean(loc.tooth) +
+        ' 번 ' +
+        side[loc.surface] +
+        ' ' +
+        label[measure] +
+        ' ' +
+        place +
+        ', ' +
+        (measure === 'BOP' ? '영인가요, 일인가요?' : '몇인가요?'),
+    );
+  }
   function submit(raw) {
     note();
     const positioned = justPositioned;
@@ -1019,7 +1069,87 @@
     const data = rapid
       ? PerioCommands.rapid(raw, requestContext)
       : PerioCommands.separateCommand(raw, requestContext) || PerioCommands.parse(raw, context);
+    // An observation is not a chart action. Preserve a pending fill and
+    // the last spoken response, even during a restart or an active readback.
+    if (data.type === 'aside') {
+      justPositioned = positioned;
+      $('heard').textContent += ' · 입력 없음';
+      return;
+    }
     if (routeAction(data)) return;
+    if (!draft && data.surfaceChoice) {
+      const entry = data.surfaceChoice;
+      const { tooth, measure, values } = entry;
+      if (Grid.locked(tooth)) {
+        reply(tooth + '번은 결측 또는 임플란트입니다. 기록하지 않았습니다.');
+        return;
+      }
+      const inside = tooth < 30 ? '구개측' : '설측';
+      draft = { entry, chooseSurface: true };
+      clearMarks();
+      reply(
+        tooth + '번 ' + measure + ' ' + values.join('·') + '　협측인가요, ' + inside + '인가요?',
+        korean(tooth) + ' 번 ' + label[measure] + ', 협측인가요, ' + inside + '인가요?',
+      );
+      return;
+    }
+    if (
+      draft?.chooseSurface &&
+      !['cancel', 'stop', 'repeat', 'check', 'status', 'confirm'].includes(data.type)
+    ) {
+      const entry = PerioCommands.finishSurface(draft.entry, raw);
+      if (entry.type === 'error') {
+        reply(entry.message, undefined, false);
+        return;
+      }
+      discard();
+      if (rapid) writeNow(entry);
+      else propose(entry);
+      return;
+    }
+    if (rapid && draft?.entry?.values && !draft.cells && !draft.waiting && !draft.chooseSurface) {
+      const revised = PerioCommands.pendingNumbers(draft.entry, raw, data.type === 'error');
+      if (revised?.repair) {
+        askReading(revised.repair);
+        return;
+      }
+      if (revised?.type === 'entry') {
+        const readCount = revised.repeatedBatch ? 0 : draft.readCount || 0;
+        discard();
+        writeNow(revised, readCount - (readCount % 3));
+        return;
+      }
+    }
+    if (!draft && data.retryFill) {
+      runInstruction({ type: 'instruction', fill: data.retryFill });
+      return;
+    }
+    if (!draft && data.repair) {
+      askReading(data.repair);
+      return;
+    }
+    // An explicit navigation command abandons only this unsaved preview.
+    // A bare tooth number is not a measurement or a navigation request here.
+    if (draft?.repair && rapid && data.type === 'position' && /(?:부터|에서|협측|구개측|설측)/.test(raw)) {
+      if (Grid.locked(data.tooth)) {
+        reply('결측 또는 임플란트로 표시된 치아입니다. 대기 중인 값을 유지합니다.', undefined, false);
+        return;
+      }
+      discard();
+      writeNow(data);
+      return;
+    }
+    if (draft?.repair && !['cancel', 'stop', 'repeat', 'check', 'status', 'confirm'].includes(data.type)) {
+      const entry = PerioCommands.finishReading(draft.entry, raw);
+      if (entry.type === 'error') {
+        reply(draft.address + '　' + draft.digits + '　' + entry.message, entry.message, false);
+        return;
+      }
+      discard();
+      if (rapid) writeNow(entry);
+      else propose(entry);
+      return;
+    }
     if (draft?.fragment && !['cancel', 'stop', 'repeat', 'check'].includes(data.type)) {
       if (!data.tooth && !data.fill && !data.mark && data.type !== 'batch') {
         reply('두 자리 치아 번호를 말씀하거나 취소하세요.', '몇 번인가요?', false);
@@ -1071,7 +1201,7 @@
       case 'cancel': {
         cancelPlayback();
         const exists = !!draft;
-        if (exists && rapid && !draft.waiting && !draft.fragment)
+        if (exists && rapid && !draft.waiting && !draft.fragment && !draft.repair && !draft.chooseSurface)
           next = { tooth: draft.entry.tooth, surface: draft.entry.surface, measure: draft.entry.measure };
         discard();
         reply(exists ? '대기 중인 입력을 취소했습니다.' : '취소할 입력이 없습니다.');

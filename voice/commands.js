@@ -14,8 +14,10 @@
     undoBatch:
       /^(?:방금|직전|마지막)?(?:한)?(?:묶음|범위|일괄입력)(?:전체)?(?:취소|되돌리기|되돌려)(?:줘|주세요)?$/,
     repeat: /^(다시|반복|다시읽기|다시읽어|다시말해|다시들려|한번더)(줘|주세요)?$/,
+    aside:
+      /^(?:(?:아하|아|어|음|오|이제)[,，.。]?){0,2}(?:여기|요기|거기)까지(?:구나|군요|구만|였구나|네|네요|했네|했구나|됐네|됐구나|왔네|왔구나)$/,
     status:
-      /^(진행|진행상황|진행상태|현재위치|현재상태|어디까지|어디까지했어|몇번이야|다음위치|남은칸|지금하고있는건가|지금몇번이야|어디까지입력했어|몇칸남았어|다음몇번이야|남은칸알려줘)$/,
+      /^(진행|진행상황|진행상태|현재위치|현재상태|(?:지금|현재)?(?:어디|몇번)까지(?:입력|기록)?(?:했어|했지|했어요|했나요|왔어|왔지|됐어|됐지)?|몇번이야|다음위치|남은칸|지금하고있는건가|지금몇번이야|몇칸남았어|다음몇번이야|남은칸알려줘)$/,
     check:
       /^(잘|내말|내목소리|제말|제목소리)?(들려|들리니|들려요|들리세요|들리나요|듣고있어|듣고있니|듣고있나요)$/,
     stop: /^(그만|멈춰|멈춤|정지|중지|듣기중지|음성중지|마이크꺼|그만듣기|그만들어)$/,
@@ -94,6 +96,86 @@
     return { sites, rest };
   }
 
+  // Only the measurement portion reaches this vocabulary. Never replace
+  // syllables in tooth numbers, anatomy, questions, or arbitrary sentences.
+  const spokenDigit = {
+    ...digit,
+    ...native,
+    제로: '0',
+    빵: '0',
+    ZERO: '0',
+    원: '1',
+    ONE: '1',
+    투: '2',
+    두울: '2',
+    TWO: '2',
+    쓰리: '3',
+    스리: '3',
+    세엣: '3',
+    THREE: '3',
+    포: '4',
+    네엣: '4',
+    FOUR: '4',
+    파이브: '5',
+    FIVE: '5',
+    륙: '6',
+    식스: '6',
+    SIX: '6',
+    세븐: '7',
+    SEVEN: '7',
+    에잇: '8',
+    에이트: '8',
+    EIGHT: '8',
+    나인: '9',
+    NINE: '9',
+  };
+  // Longest first keeps 일곱, 여덟, 파이브, etc. intact in packed speech.
+  const names = Object.keys(spokenDigit).sort((a, b) => b.length - a.length);
+  const unit = /(?:밀리미터|미리미터|밀리|미리|MM)$/;
+  function readingWord(word, packed) {
+    if (/^\d+$/.test(word)) return word;
+    if (Object.hasOwn(spokenDigit, word)) return spokenDigit[word];
+    if (/^(?:열|텐|TEN)$/.test(word)) return '십';
+    const teen = /^열(.+)$/.exec(word);
+    if (teen && Object.hasOwn(native, teen[1])) return '십' + '영일이삼사오육칠팔구'[native[teen[1]]];
+    if (!packed) return word;
+    // A transcriber may return a complete triplet as one Korean cardinal.
+    // A hundred cannot be a single supported measurement.
+    const hundred = /^([1-9]?)백(?:([1-9]?)십)?([1-9]?)$/.exec(asDigits(word));
+    if (hundred)
+      return (hundred[1] || '1') + (hundred[2] === undefined ? '0' : hundred[2] || '1') + (hundred[3] || '0');
+    let result = '';
+    for (let i = 0; i < word.length; ) {
+      if (/\d/.test(word[i])) {
+        result += word[i++];
+        continue;
+      }
+      const name = names.find((key) => word.startsWith(key, i));
+      if (!name) return word;
+      result += spokenDigit[name];
+      i += name.length;
+    }
+    return result;
+  }
+
+  function normalizeReadings(text, measure, packed) {
+    let t = text.replace(/(?:마이너스|음수|−)/g, '-');
+    if (measure !== 'BOP')
+      t = t.replace(/([0-9가-힣A-Z])\s*(?:밀리미터|미리미터|밀리|미리|MM)(?=[\s,·/]|$)/g, '$1');
+    const convert = (input) => input.replace(/[0-9가-힣A-Z]+/g, (word) => readingWord(word, packed));
+    const words = convert(t);
+    if (!packed) return words;
+    // Handle the observed 툴 only in a full numeric group, not as a
+    // stand-alone word. Preserve the original transcript in the UI.
+    if (words.includes('툴')) {
+      const fixed = convert(t.replace(/툴/g, '둘'));
+      const compact = fixed.replace(/[\s,·•ᆞ/]/g, '');
+      if (/^\d+$/.test(compact) && compact.length % 3 === 0 && /\d/.test(convert(t.replace(/툴/g, ' '))))
+        return fixed;
+    }
+    return words;
+  }
+
   // A transcriber can run digits together, split on arbitrary boundaries, or
   // punctuate them like a phone number. Never strip unknown Korean words.
   function streamValues(source, measure) {
@@ -104,6 +186,23 @@
       .replace(/([0-9영공일이삼사오육칠팔구])\s*자\s*그\s*다음에\s*/g, '$1 ')
       .replace(/([0-9영공일이삼사오육칠팔구])\s*그\s*다음에\s*/g, '$1 ')
       .trim();
+    t = normalizeReadings(t, measure, true);
+    // A GR sign can be followed by a packed triplet, e.g. 마이너스 101.
+    // A named site never enters this path. A two-digit negative remains
+    // invalid, as does a sign on zero.
+    if (measure === 'GR' && /^-\s*[1-9]\d{2}$/.test(t)) {
+      const [first, mid, last] = Array.from(t.replace(/\D/g, ''), Number);
+      return [-first, mid, last];
+    }
+    // Repeated single-digit separators are common in dictation. A single
+    // decimal point and any possible GR minus sign are kept for validation.
+    t = t.replace(/(^|[\s,·/])(\d(?:\s*[.。]\s*\d){2,})(?=$|[\s,·/])/g, (all, sep, run) =>
+      run.replace(/\D/g, '').length % 3 === 0 ? sep + run.replace(/[.。]/g, ' ') : all,
+    );
+    if (measure !== 'GR' && !/(?:마이너스|음수|−)/.test(source))
+      t = t.replace(/(^|[\s,·/])(\d(?:-\d){2,})(?=$|[\s,·/])/g, (all, sep, run) =>
+        run.replace(/-/g, '').length % 3 === 0 ? sep + run.replace(/-/g, ' ') : all,
+      );
     // Periods between whole triplets can be sentence boundaries. Leave a
     // single decimal in place for the standard validation path to reject.
     t = t.replace(/([0-9영공일이삼사오육칠팔구]{3})[.。](?=\s*[0-9영공일이삼사오육칠팔구]{3})/g, '$1 ');
@@ -120,13 +219,7 @@
     if (/\d{3,}-\d{3,}/.test(t)) t = t.replace(/(\d{3,})-(?=\d{3,})/g, '$1 ');
     if (!t || /^[·•ᆞ,\/]|[·•ᆞ,\/]$|[·•ᆞ,\/]\s*[·•ᆞ,\/]/.test(t)) return [];
     const parts = t.split(/[\s·•ᆞ,\/]+/);
-    const pieces = parts.map((w) => {
-      if (Object.hasOwn(native, w)) return native[w];
-      const packed = asDigits(w.replace(/하나|둘|셋|넷|다섯|여섯|일곱|여덟|아홉/g, (key) => native[key]));
-      // Mixed Korean and numeric results such as '둘13', '2둘3', '3하나2'.
-      return packed;
-    });
-    if (pieces.every((w) => /^\d+$/.test(w))) {
+    if (parts.every((w) => /^\d+$/.test(w))) {
       // Explicit double-digit values in a triple are whole numbers, e.g. 10 2 3.
       // In a dictated stream never silently turn 88 or 99 into two readings.
       if (measure !== 'BOP' && parts.some((w) => /^(88|99)$/.test(w))) return [];
@@ -140,7 +233,7 @@
         parts.some((w) => /^[1-9]0$/.test(w))
       )
         return numbers(t, measure, 0);
-      return Array.from(pieces.join(''), Number);
+      return Array.from(parts.join(''), Number);
     }
     return numbers(t, measure, 0);
   }
@@ -203,16 +296,30 @@
     if (!toothOK(tooth)) return fail('치아 번호를 다시 말씀해 주세요.');
     return { tooth, code: restore ? 0 : 88 };
   }
-  function scalar(t, measure) {
+  // A possible misheard digit only identifies a slot to ask about. It
+  // never provides a numeric value, regardless of the preceding digits.
+  const unclearWord = /^(?:틀|털|들|돌|뜰|불|풀|툴|세트|색|셋트|샘|쌈|산|살|넷트|파일|타일|타오)$/;
+  const fraction =
+    /^(?:-?(?:\d{1,2})?\.\d+|(?:마이너스|음수|−|-)?[0-9영공일이삼사오육칠팔구]{1,2}점[0-9영공일이삼사오육칠팔구]+)$/;
+  function stripFillWords(t, measure) {
+    // In "전부 다섯", 다 belongs to the number, not the quantifier.
     t = t
-      .replace(/^(?:전부다|모두다|전체다|다같이|모두|전부|전체|다)(?:같이|동일하게)?/, '')
-      .replace(/(?:(?:으)?로)?(?:(?:입력|기록|설정|채워|넣어)(?:해)?|해)?(?:줘|주세요)$/, '')
-      .replace(/(?:으로|로|입니다|이야)$/, '');
+      .replace(/^(?:(?:전부|모두|전체)(?:다(?!섯))?|다(?!섯)|각각|일괄)(?:같이|동일하게|똑같이)?/, '')
+      .replace(/^(?:똑같이|동일하게)/, '')
+      .replace(/(?:입력|기록|설정|채워|넣어|해)(?:해)?(?:줘|주세요)?$|(?:줘|주세요)$/, '');
+    if (t !== '제로') t = t.replace(/^(.+?)(?:으로|로|입니다|이야|야|이에요|예요|이요|요|씩)$/, '$1');
+    if (measure !== 'BOP') t = t.replace(unit, '');
+    return t;
+  }
+  function scalar(t, measure, quantified) {
     if (!t) return null;
+    // Chrome may transcribe spoken 둘 as 툴. Only accept the exact token
+    // after an explicit all-sites quantifier, never in ordinary dictation.
+    if (quantified && t === '툴') return 2;
     if (measure === 'BOP' && /^(?:없음|없어|없어요|있음|있어|있어요)$/.test(t))
       return t.startsWith('없') ? 0 : 1;
     const minus = /^(?:마이너스|음수|−|-)/.test(t);
-    const token = t.replace(/^(?:마이너스|음수|−|-)/, '');
+    const token = readingWord(t.replace(/^(?:마이너스|음수|−|-)/, ''), false);
     // Avoid treating an ambiguous "4일" / "일일" or a partial
     // triplet as a large repeated measurement.
     if (
@@ -225,16 +332,25 @@
     return n;
   }
   function valueFor(fill, text) {
-    const value = scalar(text, fill.measure);
+    const quantified =
+      fill.awaitingAll || /^(?:전부|모두|전체|각각|일괄|똑같이|동일하게|다(?!섯|음|시))/.test(text);
+    const token = stripFillWords(text, fill.measure);
+    const value = scalar(token, fill.measure, quantified);
     // Some recognizers turn "다 일" into an unrelated word or date.
     // Never assume a value. Keep only the unambiguous range and ask once.
-    if (/^(?:전부|모두|전체)(?:다)?(?:파일|타일|[0-9]일)$/.test(text)) return { ...fill, value: null };
-    if (value === null) return { ...fill, value: null };
-    if (!Number.isInteger(value)) return fail('범위에 넣을 숫자 하나만 말씀해 주세요.');
+    if (quantified && !Number.isInteger(value) && (unclearWord.test(token) || /^[0-9]{1,2}일$/.test(token)))
+      return { ...fill, value: null, awaitingAll: true };
+    if (value === null) return { ...fill, value: null, ...(quantified ? { awaitingAll: true } : {}) };
+    if (!Number.isInteger(value))
+      return {
+        ...fail('범위에 넣을 숫자 하나만 말씀해 주세요.'),
+        ...(fraction.test(token) ? { retryValue: true } : {}),
+      };
     if (fill.measure === 'BOP' && ![0, 1].includes(value)) return fail('출혈은 0 또는 1로 말씀해 주세요.');
     if (value < (fill.measure === 'PD' ? 1 : -9) || value > 98 || value === 88)
       return fail('범위의 측정값을 확인해 주세요. 88과 99는 치아 상태 코드입니다.');
-    return { ...fill, value };
+    const { awaitingAll, ...address } = fill;
+    return { ...address, value, ...(value === 2 && /[둘툴]/.test(text) ? { spokenValue: '둘' } : {}) };
   }
   // A one-tooth fill can be split over two recognition results. Do not
   // normalize the inner surface or choose a quadrant until the FDI is known.
@@ -251,7 +367,12 @@
     let s = text;
     const replace = /^(?:수정|정정)/.test(s);
     if (replace) s = s.replace(/^(?:수정|정정)/, '');
-    if (!/(?:까지|전부|모두|전체|(?:번|측|GR|BOP|PD|출혈)다(?!시|음)|번[~∼～–—-])/.test(s)) return null;
+    if (
+      !/(?:까지|전부|모두|전체|각각|일괄|똑같이|동일하게|(?:번|측|GR|BOP|PD|출혈)다(?!시|음|섯)|번[~∼～–—-])/.test(
+        s,
+      )
+    )
+      return null;
     if (s.length > 160) return badSpan();
     // Common speech variants describe the measurement before or after the teeth.
     // Keep the two endpoints separate, including optional sites.
@@ -317,9 +438,13 @@
     }
     let a, b, tail;
     const range = /^(.+?)(?:부터|에서|[~∼～–—]|번-)(.+?)까지(.*)$/.exec(s);
-    const short = /^(.+?번)[~∼～–—-](.+?번)(.*)$/.exec(s);
+    const short =
+      /^(.+?번)[~∼～–—-](.+?번)(.*)$/.exec(s) ||
+      /^(.+?)(?:부터|에서|[~∼～–—-])(.+?)((?:전부|모두|전체|각각|일괄|똑같이|동일하게).*)$/.exec(s);
     const until = /^(.+?)까지(.*)$/.exec(s);
-    const single = /^(.+?)(전부.*|모두.*|전체.*)$/.exec(s) || /^(.+?(?:번|측|GR|BOP|PD|출혈))(다.+)$/.exec(s);
+    const single =
+      /^(.+?)((?:전부|모두|전체|각각|일괄|똑같이|동일하게).*)$/.exec(s) ||
+      /^(.+?(?:번|측|GR|BOP|PD|출혈))(다(?!섯).+)$/.exec(s);
     if (range || short) {
       const [, left, right, rest] = range || short;
       a = endpoint(left);
@@ -354,10 +479,22 @@
     surface = surface || ctx?.surface || 'B';
     measure = measure || ctx?.measure || 'PD';
     if (!['B', 'P', 'L'].includes(surface) || !['PD', 'GR', 'BOP'].includes(measure)) return badSpan();
-    const fill = valueFor(
-      { tooth: a.tooth, end: b.tooth, fromSite: a.place, toSite: b.place, each, surface, measure, replace },
-      tail,
-    );
+    const address = {
+      tooth: a.tooth,
+      end: b.tooth,
+      fromSite: a.place,
+      toSite: b.place,
+      each,
+      surface,
+      measure,
+      replace,
+    };
+    const fill = valueFor(address, tail);
+    if (fill.retryValue && !replace && toothOK(a.tooth)) {
+      const pending = locateFill({ ...address, value: null }, jaw, provided);
+      if (pending.type === 'error') return pending;
+      return { ...fail(fill.message), retryFill: pending };
+    }
     if (fill.type === 'error') return fill;
     if (fill.tooth === null) return { ...fill, needsTooth: true, jaw, provided };
     return locateFill(fill, jaw, provided);
@@ -508,21 +645,28 @@
     if (typeof raw !== 'string' || raw.length > 320) return null;
     const t = raw.normalize('NFKC').toUpperCase().trim();
     if (
-      !/(?:없|빠졌|결\s*측|까\s*지|전\s*부|모\s*두|전\s*체|(?:번|측|GR|BOP|PD|출혈)\s*다(?!시|음)|번\s*[~∼～–—-])/.test(
+      !/(?:없|빠졌|결\s*측|까\s*지|전\s*부|모\s*두|전\s*체|각\s*각|일\s*괄|똑\s*같이|동일하게|(?:번|측|GR|BOP|PD|출혈|칸|곳)\s*다(?!시|음|섯)|번\s*[~∼～–—-])/.test(
         t,
       )
     )
       return null;
     if (/[?？]/.test(t)) return fail('입력하려면 치아 번호와 명령을 말씀해 주세요.');
-    if (/(?:전\s*부|모\s*두|전\s*체|다)\s*(?:다\s*)?(?:마이너스|음수|−|-)?\s*\d+\s+\d/.test(t))
+    if (
+      /(?:전\s*부|모\s*두|전\s*체|각각|일괄|동일하게|똑같이|까지|다)\s*(?:다\s*)?(?:마이너스|음수|−|-)?\s*\d+\s+\d/.test(
+        t,
+      )
+    )
       return fail('세 칸에 넣을 숫자 하나만 말씀해 주세요.');
     let s = t
       .replace(/[\s]+/g, '')
       .replace(/[.!。]+$/, '')
       .replace(/^(?:그리고|그다음에|그다음|다음에|이어서|자|다시)[,.]?/, '');
+    if (!/(?:까지|부터|에서|[~∼～–—-])/.test(s))
+      s = s.replace(/(번|측|GR|BOP|PD|출혈)(?:세|3)(?:칸|곳)(?=전부|모두|전체|다(?!섯)|각각)/, '$1');
     // A bare "전부 다 일" is unambiguous immediately after a spoken
     // position. The default cursor on a new chart is not such a position.
-    if (ctx.justPositioned && toothOK(ctx.tooth) && /^(?:전부|모두|전체)/.test(s)) s = ctx.tooth + '번' + s;
+    if (ctx.justPositioned && toothOK(ctx.tooth) && /^(?:전부|모두|전체|각각|일괄|똑같이|동일하게)/.test(s))
+      s = ctx.tooth + '번' + s;
     // The recognizer may also deliver the false start and its correction
     // together. Only repair an unresolved tooth, never replace a valid one.
     const repair =
@@ -568,14 +712,37 @@
       /(부터|에서|까지|전부다|전부|모두|치아|번(?:은|는|의)?|측|PD|BOP|GR|출혈)(?:,|[.。](?![0-9]))/g,
       '$1',
     );
+    // 번 sometimes becomes 분 in a spoken range. Never rewrite arbitrary
+    // times or addresses. Require two complete teeth, an all-site directive
+    // and independent evidence for the chart (a dental label, 번 or cursor).
+    if (!mark && s.includes('분')) {
+      const span =
+        /^((?:PD|GR|BOP|출혈|협측|설측|구개측|치아){0,2})([1-4][1-7])(번|분)(?:부터|에서)([1-4][1-7])(번|분)까지((?:전부|모두|전체|각각|일괄).+)$/.exec(
+          s,
+        );
+      if (span) {
+        const [, label, start, left, end, right, tail] = span;
+        if (!label && left === '분' && right === '분' && ctx.tooth !== +start)
+          return fail('시간으로 들려 입력하지 않았습니다. 치아 번호 뒤에 번을 붙여 다시 말씀해 주세요.');
+        s = label + start + '번부터' + end + '번까지' + tail;
+      }
+    }
     const fill = interval(s, ctx);
     if (!fill) return null;
+    if (mark && fill.retryFill) return fail(fill.message);
     if (fill.type === 'error') return fill;
     return { type: 'instruction', fill, ...(mark ? { mark } : {}) };
   }
   function finishInstruction(action, raw) {
+    if (
+      typeof raw !== 'string' ||
+      raw.length > 160 ||
+      (!action.fill.needsTooth && /\d\s+\d/.test(raw.normalize('NFKC')))
+    )
+      return fail('입력할 숫자 하나를 말하거나 취소하세요.');
     const s = raw
       .normalize('NFKC')
+      .toUpperCase()
       .trim()
       .replace(/[.!。]+$/, '')
       .replace(/\s/g, '');
@@ -605,6 +772,131 @@
     return { ...action, fill };
   }
 
+  const validReading = (n, measure) =>
+    Number.isInteger(n) &&
+    (measure === 'BOP' ? n === 0 || n === 1 : n >= (measure === 'GR' ? -9 : 1) && n <= 98 && n !== 88);
+
+  // Keep the complete address and all trusted neighbours, but never create
+  // a writable command until the speaker supplies the one missing value.
+  function readingError(message, address, text, rapid) {
+    const error = fail(message);
+    const { measure, sites } = address;
+    const parts = normalizeReadings(text, measure, !sites.length)
+      .trim()
+      .split(/\s+|\s*[,·•ᆞ/]\s*/);
+    const values = [];
+    for (const token of parts) {
+      if (unclearWord.test(token) || fraction.test(token)) {
+        values.push(null);
+        continue;
+      }
+      if (!sites.length && /^(?:\d{3})+$/.test(token)) {
+        values.push(...Array.from(token, (d) => (validReading(+d, measure) ? +d : null)));
+        continue;
+      }
+      // Don't fill in arbitrary words, silently split two-digit tokens
+      // or reinterpret a clinical status code as an uncertain reading.
+      if (!/^(?:\d|-[1-9]|[일이삼사오육칠팔구]?십[일이삼사오육칠팔구]?)$/.test(token)) return error;
+      const n = token.startsWith('-') ? Number(token) : integer(token);
+      if (!validReading(n, measure) && n < 0) return error;
+      values.push(validReading(n, measure) ? n : null);
+    }
+    if (
+      values.length > (rapid ? 168 : 12) ||
+      (sites.length ? values.length !== sites.length : values.length % 3 !== 0) ||
+      values.filter((n) => n === null).length !== 1 ||
+      values.some((n) => n !== null && !validReading(n, measure))
+    )
+      return error;
+    return { ...error, repair: { ...address, values } };
+  }
+  function finishReading(entry, raw) {
+    const error = fail(
+      entry.measure === 'BOP'
+        ? '출혈은 0 또는 1 하나만 말하거나 취소하세요.'
+        : '정수 하나만 말하거나 취소하세요.',
+    );
+    if (typeof raw !== 'string' || raw.length > 80 || entry.values.filter((n) => n === null).length !== 1)
+      return error;
+    const t = raw
+      .normalize('NFKC')
+      .toUpperCase()
+      .trim()
+      .replace(/[.!。]+$/, '')
+      .trim();
+    if (/\d\s+\d|[?？]|(?:전부|모두|전체|각각|동일하게|일괄|똑같이)/.test(t)) return error;
+    const token = stripFillWords(t.replace(/\s/g, ''), entry.measure);
+    const answer = scalar(token, entry.measure, false);
+    if (!validReading(answer, entry.measure)) return error;
+    const values = entry.values.map((n) => (n === null ? answer : n));
+    if (values.some((n) => !validReading(n, entry.measure))) return error;
+    return { ...entry, type: 'entry', values };
+  }
+
+  function finishSurface(entry, raw) {
+    const error = fail('면만 다시 말씀하거나 취소하세요.');
+    if (typeof raw !== 'string' || raw.length > 60 || !toothOK(entry.tooth)) return error;
+    const clean = raw
+      .normalize('NFKC')
+      .toUpperCase()
+      .replace(/\s/g, '')
+      .replace(/[.!。]+$/, '');
+    const hit = first(surfaces, clean);
+    if (!hit || !/^(?:으로|이야|이에요|이요|요|입니다)?$/.test(clean.replace(hit[1], ''))) return error;
+    const surface = entry.tooth < 30 && hit[0] === 'L' ? 'P' : hit[0];
+    if (entry.tooth >= 30 && surface === 'P') return fail('하악은 협측 또는 설측으로 말씀해 주세요.');
+    return { ...entry, type: 'entry', surface };
+  }
+
+  // For an explicit "다시 223", replace the last unfinished triple (or
+  // the one with the question mark). Preserve both its prefix and suffix.
+  // Never reinterpret a site, a command or an address as replacement digits.
+  function pendingNumbers(entry, raw, failed) {
+    if (!entry?.values || entry.sites?.length || typeof raw !== 'string' || raw.length > 1600) return null;
+    const { tooth, surface, measure, values } = entry;
+    const address = { tooth, surface, measure, rapid: true };
+    const missing = values.indexOf(null);
+    const t = raw.normalize('NFKC').toUpperCase().trim();
+    if (/[?？]|번|[측쪽면]|근심|원심|중앙|가운데|중간|피디|지알|출혈|PD|GR|BOP/.test(t)) return null;
+    const retry = /^(?:아[,.\s]*)?(묶음\s*)?(?:다시|아니야|아니)[,.\s]*(.+)$/.exec(t);
+    if (retry) {
+      const part = parse(retry[2], address);
+      if (
+        part.type !== 'entry' ||
+        part.sites.length ||
+        part.measure !== measure ||
+        part.surface !== surface ||
+        part.tooth !== tooth
+      )
+        return null;
+      if (retry[1])
+        return part.values.length === Math.ceil(values.length / 3) * 3
+          ? { ...part, repeatedBatch: true }
+          : null;
+      if (part.values.length !== 3) return null;
+      const i = missing < 0 ? values.length : missing;
+      if (missing < 0 && i % 3 === 0) return null;
+      const start = i - (i % 3);
+      return { ...part, values: [...values.slice(0, start), ...part.values, ...values.slice(start + 3)] };
+    }
+    // The recognizer sometimes splits a word from its two numeric neighbours.
+    // Re-evaluate only a failed continuation of an actual dangling digit group.
+    if (!failed || missing >= 0 || values.length % 3 === 0 || values.some((n) => n < 0 || n > 9)) return null;
+    const result = parse(values.join(' ') + ' ' + t, address);
+    const candidate = result.repair || result;
+    if (
+      !(result.repair || result.type === 'entry') ||
+      candidate.sites.length ||
+      candidate.measure !== measure ||
+      candidate.surface !== surface ||
+      candidate.tooth !== tooth ||
+      candidate.values.length % 3 ||
+      !values.every((n, i) => n === candidate.values[i])
+    )
+      return null;
+    return result;
+  }
+
   function parse(raw, context = {}) {
     const rapid = !!context?.rapid;
     if (rapid && (typeof raw !== 'string' || raw.length > 1600))
@@ -624,6 +916,7 @@
     if (specific) return specific;
     s = s
       .replace(/(번)\s*(?:은|는)\s*(?=출혈|비\s*오\s*피|BOP|협측|구개측|설측|PD|GR|피디|지알)/, '$1 ')
+      .replace(/(번)\s*(?:은|는)\s*(?=[0-9영공일이삼사오육칠팔구한둘셋넷다여아투쓰])/, '$1 ')
       .replace(/(출혈|BOP)\s*(?:이|은)\s*(?=없|있)/, '$1 ');
     // Keep conversational wrappers outside the grammar for control commands.
     s = s
@@ -679,7 +972,7 @@
         s = s
           .replace(m[1], '')
           .trim()
-          .replace(/^(?:으로|로|은|는|를|에)\s*/, '');
+          .replace(/^(?:으로|로|은|는|를|에(?!잇|이트))\s*/, '');
         continue;
       }
       const side = first(surfaces, s);
@@ -689,7 +982,7 @@
         s = s
           .replace(side[1], '')
           .trim()
-          .replace(/^(?:으로|은|에)\s*/, '');
+          .replace(/^(?:으로|은|에(?!잇|이트))\s*/, '');
         continue;
       }
       if (first(places, s)) {
@@ -697,7 +990,7 @@
         const list = readSites(s);
         sites = list.sites;
         if (new Set(sites).size !== sites.length) return badSites();
-        s = list.rest.replace(/^(?:에|은|는|으로)\s*/, '');
+        s = list.rest.replace(/^(?:에(?!잇|이트)|은|는|으로)\s*/, '');
         continue;
       }
       break;
@@ -712,6 +1005,23 @@
     )
       return { type: 'sites', sites };
 
+    // A clipped "혀" may come from either 혀 쪽 or 협측. Never resolve it
+    // from the prior cursor. Retain one complete, explicitly addressed tooth.
+    const clipped = /^(?:혀|협|협칙|협책|현측|설|구개)\s+(.+)$/.exec(s);
+    if (clipped && toothOK(tooth) && !surface && !sites.length && !/[?？]/.test(raw)) {
+      const mode = measure || context?.measure || 'PD';
+      const values = streamValues(clipped[1], mode);
+      if (
+        ['PD', 'GR', 'BOP'].includes(mode) &&
+        values.length === 3 &&
+        values.every((n) => validReading(n, mode))
+      ) {
+        return {
+          ...fail('치아의 면을 다시 말씀해 주세요.'),
+          surfaceChoice: { tooth, measure: mode, values, sites: [] },
+        };
+      }
+    }
     const continuation = tooth === undefined && !measure && !surface && !sites.length;
     if (continuation) {
       if (context?.awaitSites && !rapid) return badSites();
@@ -738,15 +1048,40 @@
     ) {
       return { type: 'read', tooth, surface, measure, sites };
     }
+    if (/[?？]/.test(raw)) return fail('질문으로 들려 입력하지 않았습니다. 값을 다시 말씀해 주세요.');
     if (rapid && !s && !sites.length && !continuation) return { type: 'position', tooth, surface, measure };
+    const address = { tooth, surface, measure, sites };
+    // Final polite endings are common in dictated triples. Only remove an
+    // ending when doing so has a unique, complete numeric interpretation.
+    if (!sites.length && /(?:입니다|이에요|예요|이요|요)$/.test(s)) {
+      const choices = ['입니다', '이에요', '예요', '이요', '요']
+        .filter((end) => s.endsWith(end))
+        .map((end) => s.slice(0, -end.length).trim())
+        .filter((input) => {
+          const list = streamValues(input, measure);
+          return list.length > 0 && list.length % 3 === 0 && list.every((n) => validReading(n, measure));
+        });
+      if (choices.length === 1) s = choices[0];
+    }
     let values;
     if (measure === 'BOP' && ((sites.length && !s) || /^(?:없음|없어|없어요|있음|있어|있어요)$/.test(s))) {
       values = Array(sites.length || 3).fill(s.startsWith('없') ? 0 : 1);
+    } else if (rapid && !sites.length) {
+      values = streamValues(s, measure);
     } else {
-      values = rapid && !sites.length ? streamValues(s, measure) : numbers(s, measure, sites.length);
+      values = numbers(normalizeReadings(s, measure, !sites.length), measure, sites.length);
+      // Keep explicit whole numbers in review mode. If that interpretation
+      // cannot fill a group, try the same digit grouping as continuous input.
+      if (
+        !sites.length &&
+        (!values.length || values.length % 3 || values.some((n) => !Number.isInteger(n)))
+      ) {
+        const grouped = streamValues(s, measure);
+        if (grouped.length && grouped.length % 3 === 0) values = grouped;
+      }
     }
     if (!values.length || values.length > (rapid ? 168 : 12) || values.some((n) => !Number.isInteger(n))) {
-      return fail('값을 확인하지 못했습니다. 숫자를 각각 끊어 말씀해 주세요.');
+      return readingError('값을 확인하지 못했습니다. 숫자를 각각 끊어 말씀해 주세요.', address, s, rapid);
     }
     if (measure === 'BOP' && sites.length > 1 && values.length === 1)
       values = Array(sites.length).fill(values[0]);
@@ -754,14 +1089,15 @@
     if (!rapid && !sites.length && values.length % 3 && !(measure === 'BOP' && values.length < 3)) {
       return fail('세 값을 모두 말씀하시거나 측정 위치를 지정해 주세요.');
     }
-    if (measure === 'BOP' && values.some((n) => n !== 0 && n !== 1))
-      return fail('출혈은 0 또는 1로 말씀해 주세요.');
-    if (
-      measure !== 'BOP' &&
-      values.some((n) => n < (measure === 'GR' ? -9 : 1) || n > 99 || n === 88 || n === 99)
-    ) {
-      return fail('측정값을 확인해 주세요. 88과 99는 치아 상태 코드입니다.');
-    }
+    if (values.some((n) => !validReading(n, measure)))
+      return readingError(
+        measure === 'BOP'
+          ? '출혈은 0 또는 1로 말씀해 주세요.'
+          : '측정값을 확인해 주세요. 88과 99는 치아 상태 코드입니다.',
+        address,
+        s,
+        rapid,
+      );
     return { type: 'entry', tooth, surface, measure, values, sites };
   }
   function rapid(raw, context = {}) {
@@ -820,6 +1156,9 @@
     parse,
     rapid,
     finishInstruction,
+    finishReading,
+    finishSurface,
+    pendingNumbers,
     separateCommand,
     toothFragment,
   });
