@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Perio Voice">
+<meta name="theme-color" content="#123d3c">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex,nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; media-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Perio Voice · BRL 음성 치주차트</title>
+<link rel="icon" href="voice-touch.png">
+<link rel="apple-touch-icon" href="voice-touch.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="grid.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+<symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></symbol>
+<symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+<symbol id="folder" viewBox="0 0 24 24"><path d="M3 19V5q0-1 1-1h6l2 3h8q1 0 1 1v2H6l-3 9h16l3-9h-1"/></symbol>
+<symbol id="savefile" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></symbol>
+<symbol id="table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M3 14h18M10 9v11"/></symbol>
+<symbol id="helpIcon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 5 2l-2 2m0 3.5v.1"/></symbol>
+<symbol id="arrowDown" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="repeatIcon" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1.5 7M4 4v6h6"/></symbol>
+<symbol id="person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2c0-7 16-7 16 0v2"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path d="m7 4 12 8-12 8z"/></symbol>
+</svg>
+<header>
+ <div class="bar">
+  <div class="brand"><svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#05776b"/><path d="M7 16v4m5-9v14m6-18v22m6-17v12m5-8v4" fill="none" stroke="#fff" stroke-width="3.1" stroke-linecap="round"/></svg>Perio Voice</div>
+  <span class="sub">BRL 치주차트</span><span id="dirty"></span>
+  <div class="spacer"></div>
+  <div class="files">
+   <button id="new"><svg class="i"><use href="#plus"/></svg>새 차트</button>
+   <button id="open"><svg class="i"><use href="#folder"/></svg>열기</button>
+   <button id="save" class="primary"><svg class="i"><use href="#savefile"/></svg>파일 저장</button>
+   <button id="excel"><svg class="i"><use href="#table"/></svg>엑셀</button>
+   <button id="help" aria-label="사용법"><svg class="i"><use href="#helpIcon"/></svg><span>사용법</span></button>
+  </div>
+ </div>
+</header>
+<main id="content">
+ <div class="overview">
+  <details id="infoPane">
+   <summary><svg class="i"><use href="#person"/></svg>검사 정보 <span id="visitStatus"></span><span id="patientStatus"></span><svg class="i caret"><use href="#arrowDown"/></svg></summary>
+   <div id="info">
+    <label>검사일<input type="date" id="date"></label>
+    <label>연구 ID<input id="code" placeholder="엑셀 저장 시 필수" maxlength="48" autocomplete="off"></label>
+    <label>이름<input id="name" placeholder="선택" maxlength="48" autocomplete="off"></label>
+    <label>조사자<input id="examiner" placeholder="선택" maxlength="48" autocomplete="off"></label>
+    <label>회차<select id="visit"><option value="baseline">Baseline</option><option value="mid">Mid-point · 8주</option><option value="end">End-point · 6개월</option></select></label>
+   </div>
+  </details>
+  <div class="progress"><span>PD 입력</span><progress id="meter" aria-label="PD 입력 진행" value="0" max="168"></progress><b id="count">0 / 168</b></div>
+ </div>
+ <section id="console" aria-label="음성 차트 입력">
+  <div class="dialogue">
+   <div id="activity">
+    <button id="listen" aria-pressed="false"><svg class="i"><use href="#mic"/></svg><span id="listenText">음성 시작</span></button>
+    <div id="state" role="status">마이크 꺼짐</div>
+   </div>
+   <div class="message">
+    <div id="heard">숫자만 부르면 17번 협측 PD부터 시작합니다</div>
+    <div id="reply" aria-live="polite">“이이삼, 삼이삼, 삼일이”처럼 이어서 불러 주세요.</div>
+   </div>
+   <div id="actions"><button id="repeat"><svg class="i"><use href="#repeatIcon"/></svg>다시 듣기</button><button id="mute" aria-pressed="true">답변 켬</button></div>
+  </div>
+  <div class="tools">
+   <div id="tracks" role="group" aria-label="입력 항목"><button data-track="PD">PD</button><button data-track="BOP">BOP</button><button data-track="GR">GR</button></div>
+   <span id="next"></span>
+   <div class="spacer"></div>
+   <button id="restart">다시 시작</button>
+   <button id="batchUndo" hidden>묶음 취소</button>
+   <button id="undo" disabled>한 치아 취소</button>
+   <button id="cancel" hidden>취소</button><button class="primary" id="confirm" hidden>확인</button>
+  </div>
+  <div id="notice" role="status" hidden></div>
+ </section>
+ <section id="inputBar" aria-label="명령과 음성 설정">
+  <form id="line" autocomplete="off"><input id="cmd" maxlength="1600" aria-label="음성 명령을 글자로 입력" placeholder="15 근심 협측 일 비오피로" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go"><button>실행</button></form>
+  <button id="sample"><svg class="i"><use href="#play"/></svg>예시 듣기</button>
+  <button id="pdExample" data-example="17번 협측 PD 2 2 3" hidden>PD 예시</button>
+  <button id="bopExample" data-example="26번 협측 출혈 1 1" hidden>BOP 예시</button>
+  <div class="spacer"></div>
+  <div id="modes" role="group" aria-label="입력 방식"><button id="rapid" aria-pressed="true">연속 입력</button><button id="review" aria-pressed="false">확인 후 입력</button></div>
+  <button id="showVoiceSettings">음성 설정</button>
+ </section>
+ <section class="arch">
+  <div class="archhead"><h2>상악</h2><span>협측 B　17 → 27</span><span>구개측 P　27 → 17</span>
+  <div class="spacer"></div><small>M 근심　Mi 중앙　D 원심</small><button class="zoom" aria-pressed="false">확대</button></div><div id="upperChart"></div>
+ </section>
+ <section class="arch">
+  <div class="archhead"><h2>하악</h2><span>설측 L　47 → 37</span><span>협측 B　37 → 47</span>
+  <div class="spacer"></div><small><i class="legend green"></i>방금 입력　<i class="legend amber"></i>입력 대기</small><button class="zoom" aria-pressed="false">확대</button></div><div id="lowerChart"></div>
+ </section>
+ <div id="postControls">
+  <details id="locks"><summary>결측치 · 임플란트 <span id="locked"></span><svg class="i caret"><use href="#arrowDown"/></svg></summary><div id="exceptions"></div></details>
+  <button id="openTooth">치아별 입력</button>
+ </div>
+ <footer>치아 번호를 누르면 크게 입력할 수 있습니다.　연구용 시험판 · 기록과 위치를 대조한 뒤 파일로 저장하세요. 이 탭의 차트는 자동으로 저장되거나 다른 기기와 동기화되지 않습니다.</footer>
+</main>
+<dialog id="voicePanel" aria-labelledby="voiceHeading">
+ <h2 id="voiceHeading">한국어 음성 입력</h2>
+ <p id="speechSupport"></p>
+ <p id="speechPrivacy">브라우저가 Apple 또는 Google 등의 음성 서비스를 이용하면 마이크 음성이 기기 밖으로 전송될 수 있습니다. 환자 이름이나 ID를 말하지 마세요.</p>
+ <p>이 차트는 녹음을 보관하거나 측정값을 서버로 보내지 않습니다. 기기 내 처리가 필요하면 해당 기능이 지원되는 경우에만 사용하세요.</p>
+ <div class="opts">
+  <label id="localOption" hidden><input type="checkbox" id="deviceOnly">기기 내 한국어 인식만 사용</label>
+  <button id="installKo" hidden>기기 내 한국어 설치</button>
+  <label id="liveOption"><input type="checkbox" id="duplex">이어폰 동시 듣기</label>
+  <small>스피커 사용 시에는 꺼 두세요. 답변 소리가 다시 입력될 수 있습니다.</small>
+ </div>
+ <div class="buttons"><button id="noVoice">닫기</button><button id="useVoice" class="primary">음성 시작</button></div>
+</dialog>
+<dialog id="toothPanel" aria-labelledby="toothHeading">
+ <div class="toothHead"><h2 id="toothHeading">치아별 입력</h2><select id="toothNumber" aria-label="치아 번호"></select></div>
+ <div class="toothModes" role="group" aria-label="치아 상태"><button data-lock="0">일반</button><button data-lock="88">결측 88</button><button data-lock="99">임플란트 99</button></div>
+ <p id="toothDetail"></p><div id="toothGrid"></div>
+ <p id="editNote" role="alert"></p>
+ <div class="buttons"><button id="exitTooth">취소</button><button id="useTooth" class="primary">적용</button></div>
+</dialog>
+<dialog id="manual" aria-labelledby="manualTitle">
+ <div class="dialogTop"><h2 id="manualTitle">음성으로 차트 입력하기</h2><button id="closeHelp">닫기</button></div>
+ <p>아이패드는 Safari, 갤럭시탭은 Chrome에서 여세요. 음성 시작을 누르고 마이크와 음성 인식을 허용한 뒤 ‘듣는 중’이 뜨면 말씀하세요. 아이패드에서 인식이 시작되지 않으면 설정에서 Siri를 확인하세요.</p>
+ <h3>확인 없이 이어서 부르기</h3>
+ <p>“이이삼, 삼이삼, 삼일이”를 한 번에 부르면 빈 차트의 17·16·15번 협측 PD에 기록하고 숫자를 읽어 줍니다. 스피커에서는 답변이 끝나면 다시 듣습니다. 이어폰 착용 시 음성 설정에서 동시 듣기를 켤 수 있습니다. 브라우저에 따라 음성 시작을 다시 누를 수 있습니다.</p>
+ <h3>따로 기록할 때</h3>
+ <p>“15 근심 협측 일 비오피로”, “15 근심 협측 이 지알로”처럼 말하세요. 다른 항목을 입력하던 위치가 유지됩니다. “비오피 모드”, “지알 모드”, “피디 모드”라고 말하거나 항목 버튼을 누르면 각각 진행하던 위치에서 이어집니다.</p>
+ <h3>결측과 범위</h3>
+ <p>“15번은 치아 없어”로 두 면 모두 결측 처리하고 건너뜁니다. “15번 결측 해제”로 기존 값을 복원합니다. “15번 출혈 없어”는 출혈 세 칸만 0으로 기록합니다.</p>
+ <p>“14번부터 11번까지 전부 다 일”은 현재 항목과 면에서 치아당 세 칸씩 채웁니다. 빈 차트에서는 협측 PD입니다. “출혈 14번부터 11번까지 전부 다 일”처럼 항목을 지정할 수 있습니다.</p>
+ <h3>다시 부르기</h3>
+ <p>“아, 다시 하자”라고 하면 입력 대기를 취소하고 시작할 번호를 묻습니다. “14번부터 다시 부를게”라고 한 번에 말해도 됩니다. 같은 줄에서 값이 이어진 구간만 새로 부른 값으로 바뀝니다. “재입력 종료”로 마칩니다. “묶음 취소”는 직전 묶음을, “한 치아 취소”는 가장 최근 치아를 되돌립니다.</p>
+ <p>“지금 몇 번이야?”, “17번 협측 피디 읽어 줘”, “다시 읽어”로 조회하고 “중지”로 마칩니다. 잘못 들은 숫자가 있으면 “수정 16번 협측 피디 삼이사”로 고칩니다. 보류 시 숫자가 중간에 빠졌다면 취소한 뒤 다시 부르세요.</p>
+ <h3>직접 입력과 저장</h3>
+ <p>치아 번호를 누르면 18칸을 크게 편집할 수 있습니다. 휴대기기 자판의 받아쓰기나 글자로도 명령을 입력하고 실행할 수 있습니다. 파일 저장은 미완성 차트도 JSON으로 내려받습니다. 다른 기기의 열기에서 이 파일을 선택하면 이어집니다. 저장 파일은 암호화되지 않습니다.</p>
+ <p>엑셀에는 연구 ID와 모든 대상 PD 값이 필요합니다. GR·BOP 빈칸은 0, 결측과 임플란트는 각각 88과 99로 표시됩니다. 수동 편집·파일 열기·입력 방식 전환은 음성 취소 내역을 지웁니다.</p>
+ <p class="about">Perio Voice 0.4 · 연구용 시험판　<a href="https://github.com/toothcompany/brl-perio-chart/tree/main/voice" target="_blank" rel="noopener noreferrer">오픈소스</a></p>
+</dialog>
+<input hidden type="file" id="openFile" accept=".json,application/json">
+<script src="grid.js"></script><script src="commands.js"></script><script src="sequence.js"></script>
+<script src="workbook.js"></script><script src="browser.js"></script><script src="app.js"></script><script src="touch.js"></script>
+</body></html>

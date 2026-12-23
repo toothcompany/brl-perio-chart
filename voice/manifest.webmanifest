@@ -1,0 +1,15 @@
+{
+  "id": "./",
+  "name": "Perio Voice · BRL 음성 치주차트",
+  "short_name": "Perio Voice",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "theme_color": "#123d3c",
+  "background_color": "#f0f5f4",
+  "icons": [
+    { "src": "voice-touch.png", "sizes": "256x256", "type": "image/png" },
+    { "src": "voice-icon.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
