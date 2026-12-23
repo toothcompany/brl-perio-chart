@@ -67,7 +67,7 @@
     });
     return buffer;
   }
-  function play(values, offset, finish) {
+  function play(values, offset, finish, onStart) {
     const ctx = context;
     let node,
       timer,
@@ -98,6 +98,7 @@
       node.connect(ctx.destination);
       node.onended = () => done(true);
       node.start();
+      onStart?.(buffer.duration * 1000);
       clearTimeout(timer);
       const start = ctx.currentTime;
       timer = setTimeout(
@@ -107,5 +108,12 @@
     })().catch(() => done(false));
     return cancel;
   }
-  window.PerioDigits = Object.freeze({ activate, canPlay, play });
+  function resume() {
+    if (context && ['interrupted', 'suspended'].includes(context.state)) {
+      try {
+        context.resume().catch(() => {});
+      } catch {}
+    }
+  }
+  window.PerioDigits = Object.freeze({ activate, canPlay, play, resume });
 })();

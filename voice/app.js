@@ -35,7 +35,8 @@
     voiceKey = 0,
     playing = null,
     queue = [],
-    streamIndex = 0;
+    streamIndex = 0,
+    overlap = null;
   const intro = '“이이삼, 삼이삼, 삼일이”처럼 이어서 불러 주세요.';
   const hint = '치아 번호와 면을 먼저 말하고, 세 값을 불러 주세요.';
   let answer = { text: '치아 번호와 면을 먼저 말하고, 세 값을 불러 주세요.' };
@@ -122,6 +123,7 @@
       '　임플란트 ' +
       codes.filter((v) => v === 99).length +
       (retained ? '　기존 값 ' + retained + '칸 보관' : '');
+    $('micRecover').hidden = !armed;
     $('listenText').textContent = armed ? '음성 중지' : '음성 시작';
     $('listen').classList.toggle('on', armed);
     $('listen').setAttribute('aria-pressed', String(armed));
@@ -133,7 +135,13 @@
     $('patientStatus').textContent = $('code').value.trim() ? 'ID 입력됨' : '연구 ID 미입력';
     $('content').classList.toggle('has-draft', !!draft);
   }
+  function clearOverlap() {
+    overlap = null;
+    $('echoText').textContent = '';
+    $('echoCheck').hidden = true;
+  }
   function interrupt() {
+    clearOverlap();
     queue = [];
     playing = null;
     streamIndex = 0;
@@ -149,11 +157,12 @@
     interrupt();
     update();
   }
-  function startListening() {
+  function startListening(recover = false) {
     // Start inside the tap gesture. The adapter owns all future reconnects.
     badge('듣기 준비 중');
     streamIndex = 0;
-    send('listen', { rapid, duplex: rapid && $('duplex').checked }, ++serial);
+    const duplex = rapid && $('duplex').checked;
+    send('listen', { rapid, duplex, headphones: duplex && $('headphones').checked, recover }, ++serial);
   }
   function pump() {
     if (playing) return;
@@ -1045,6 +1054,9 @@
     );
   }
   function submit(raw) {
+    if (overlap && /^(그대로|같은값|같은숫자)(입력|넣어|기록)(해줘|해)?$/.test(raw.replace(/[\s.!?,]/g, '')))
+      raw = overlap.text;
+    clearOverlap();
     note();
     const positioned = justPositioned;
     justPositioned = false;
@@ -1288,13 +1300,13 @@
     }
     if (kind === 'routeChanged') {
       stop();
-      $('duplex').checked = false;
+      $('headphones').checked = false;
       note('오디오 기기가 변경되어 듣기를 중지했습니다. 이어폰과 마이크를 확인하세요.');
       return;
     }
     if (kind === 'background') {
       const active = armed;
-      if (active) $('duplex').checked = false;
+      if (active) $('headphones').checked = false;
       stop();
       if (active) note('다른 창으로 이동해 마이크를 껐습니다.');
       return;
@@ -1333,6 +1345,13 @@
       return;
     }
     if (id !== serial) return;
+    if (kind === 'overlap' && armed) {
+      overlap = value;
+      const heard = value.values ? value.values.join('·') : value.text;
+      $('echoText').textContent = '답변과 겹쳐 보류　' + heard + '　직접 부르셨다면 “그대로 입력”';
+      $('echoCheck').hidden = false;
+      return;
+    }
     if (kind === 'segment' && armed) {
       if (!Number.isInteger(value?.index) || value.index <= streamIndex) return;
       if (value.index !== streamIndex + 1) {
@@ -1452,11 +1471,25 @@
   $('review').onclick = () => switchMode(false);
   $('duplex').onchange = () => {
     stop();
-    note(
-      $('duplex').checked
-        ? '이어폰을 착용한 뒤 음성 시작을 누르세요. 스피커로 들으면 답변이 다시 입력될 수 있습니다.'
-        : '스피커 사용 중에는 답변을 마치면 자동으로 다시 듣습니다.',
-    );
+    $('headphones').checked = false;
+    $('headsetHint').hidden = $('headsetOption').hidden = !$('duplex').checked;
+    note($('duplex').checked ? '답변하는 중에도 듣습니다.' : '답변을 마치면 자동으로 다시 듣습니다.');
+  };
+  $('headphones').onchange = $('iosCompat').onchange = () => {
+    if (armed) stop();
+  };
+  $('keepEcho').onclick = () => {
+    if (armed && overlap) submit(overlap.text);
+  };
+  $('skipEcho').onclick = clearOverlap;
+  $('micRecover').onclick = () => {
+    if (!armed || !window.PerioWeb?.prepare()) return;
+    // Replace only the input engine. Preserve unfinished groups, pending
+    // positions, undo history and all chart cells, including corrected ones.
+    clearOverlap();
+    cancelPlayback();
+    note('마이크를 다시 연결합니다. 표시된 다음 위치부터 이어서 부르세요.');
+    startListening(true);
   };
   $('sample').onclick = () => {
     if (draft) {

@@ -397,6 +397,29 @@ progress::-webkit-progress-value {
   background: #fff0da;
   border-color: #d39d4e;
 }
+#micRecover {
+  color: #00675f;
+  border-color: #9ac9bf;
+}
+#echoCheck {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  color: #693500;
+  background: #fff1d4;
+  font-size: 0.9rem;
+}
+#echoText {
+  flex: 1;
+  overflow-wrap: anywhere;
+  max-height: 5rem;
+  overflow: auto;
+}
+#echoCheck button {
+  min-height: 36px;
+  padding: 6px 12px;
+}
 #notice {
   padding: 9px 14px;
   color: #804006;
@@ -663,6 +686,11 @@ dialog small {
   height: 20px;
   min-height: 0;
   accent-color: var(--teal);
+}
+#liveOption small {
+  display: block;
+  margin: 2px 0 4px 31px;
+  line-height: 1.45;
 }
 .opts small {
   margin: 0;
@@ -1023,6 +1051,7 @@ dialog small {
     order: 1;
     text-align: right;
   }
+  #micRecover,
   #restart,
   #batchUndo,
   #undo,
@@ -1045,6 +1074,7 @@ dialog small {
   #next {
     grid-column: span 3;
   }
+  #micRecover,
   #restart,
   #batchUndo,
   #undo,
